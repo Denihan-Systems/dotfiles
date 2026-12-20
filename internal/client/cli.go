@@ -18,34 +18,41 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.5.6"
+const version = "2.5.7"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
-const help = `Dotfiles  ·  Private Mac sync
+const help = `Dotfiles  ·  Encrypted configuration sync
 
 Usage  dotfiles COMMAND [options]
 
-  sync                 Review and sync files and Homebrew changes
+Getting started
+  init                 Create a private config for a new history (--endpoint URL)
+  server-key           Print the digest to give your server operator
+  doctor               Check configuration, software and sync state
+  version              Show the installed CLI version
+
+Sync and recovery
+  sync                 Review and apply file and optional software changes
   push | pull          Publish or receive only, leaving other edits pending
-  status | diff        Preview sync and report conflicts
-  doctor               Inspect signing, software, paths and verified head
+  status | diff        Preview the sync plan and report conflicts
   history              List recent changes (--limit 10)
   export               Save a verified resource for manual comparison
   restore [latest|N]   Recover missing files or stage an older revision locally
-  daemon               Auto-push this session only (--interval 30s)
-  self-update          Check or install the signed CLI release (--check, --yes)
+  daemon               Publish local changes until stopped (--interval 30s)
+
+Software
+  packages             List, add, remove or install selected Homebrew packages
+  standalone           Check standalone tools or review repairs with --apply
   update [STEP ...]    Run updates and clean caches without prompting (-n to preview)
   cleanup              Preview cache cleanup (--apply to run)
   purge                Preview project artifacts with Mole
-  standalone           Audit CLI ownership and repair migrations (--apply)
-  packages             List software, add or install selected Homebrew packages
-  init                 Generate a private config (--endpoint https://...)
-  sign-release         Sign verified GitHub release assets for hosting
-  server-key           Print the server's authentication digest
-  version              Show the build version
+
+CLI releases
+  self-update          Check or install the signed CLI release (--check, --yes)
+  sign-release         Sign release assets for a server (maintainers)
 
 Use dotfiles COMMAND --help for flags. Config defaults to ~/.config/dotfiles/config.toml.
-Preview with dotfiles sync -n. A new Mac needs the original private config.
+For an existing history, copy your original private config and preview with dotfiles pull -n.
 `
 
 func parseRevision(v string) (int, error) {
@@ -138,8 +145,8 @@ func Run(args []string) error {
 			flags.BoolVar(&opt.SkipUpdate, "skip-update", false, "skip optional CLI updates for this command")
 		}
 		if command == "sync" || command == "diff" || command == "status" {
-			flags.BoolVar(&opt.Manual, "manual-packages", false, "sync the manifest without reconciling Homebrew")
-			flags.BoolVar(&opt.ShareConfig, "sync-config", false, "enable sharing tracking rules on this Mac")
+			flags.BoolVar(&opt.Manual, "manual-packages", false, "sync files without running Homebrew or standalone installers")
+			flags.BoolVar(&opt.ShareConfig, "sync-config", false, "enable sharing tracking rules on this device")
 		}
 		if command == "sync" {
 			flags.BoolVar(&opt.Drop, "drop-untracked", false, "remove previously synced, now untracked entries from the next snapshot only")

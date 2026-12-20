@@ -46,7 +46,7 @@ func (e *Engine) planRules(head Revision, s State) (rulesPlan, error) {
 	if e.ShareConfig && !e.SyncConfig {
 		p.apply = true
 		e.SyncConfig = true
-		e.Say("  · Enable tracking rule sync on this Mac")
+		e.Say("  · Enable tracking rule sync on this device")
 	}
 	d := direction(s.Rules, string(local), true, remote, ok)
 	switch d {

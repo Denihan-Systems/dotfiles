@@ -147,7 +147,7 @@ func (e Engine) run() error {
 		return errors.New("cancelled. No changes made")
 	}
 	if head.Number == 0 && outgoing == 0 {
-		return errors.New("empty store. Seed it with dotfiles push on the source Mac")
+		return errors.New("empty store. Run dotfiles push on the device with the files you want to share")
 	}
 	if err = bp.check(e.Home); err != nil {
 		return err

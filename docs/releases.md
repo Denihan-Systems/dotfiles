@@ -80,3 +80,7 @@ Keep the same variables set for management commands. Leave the mounted directory
 The server checks binary hashes at startup. Clients verify the signature against their configured public key. Test from an enrolled device with `dotfiles self-update --check`.
 
 Without the overlay, the base deployment offers no CLI updates or minimum-version enforcement. With a bundle, clients below the minimum receive HTTP 426 for snapshot requests. The server treats clients without a version header as version `2.3.1`. Authenticated release downloads remain available for upgrades.
+
+### Local release qualification
+
+For a local build from a clean signed tag, use `GITHUB_REF_TYPE=tag GITHUB_REF_NAME=$(git describe --tags --exact-match HEAD) DOTFILES_BUILD_DIR="$out" ./scripts/build.sh` in place of the download step. The tag build verifies the tag and commit against the approved signers. Check the hashes and use the same maintainer signing and deployment procedure. Never publish an unsigned store manifest.

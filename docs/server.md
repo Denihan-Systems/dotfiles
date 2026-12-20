@@ -119,3 +119,7 @@ This applies only to older stores with numbered files such as `1.sealed` directl
 3. Start the new server with the same data directory and any existing release overlay. Leave the original files in place. Additional users get separate directories. Gaps or invalid revision files prevent startup.
 4. Verify the original history and run `dotfiles sync -n` before allowing writes. Confirm that other accounts have separate histories.
 5. To roll back, stop the new writer first. Preserve all current data, including new users' directories. Restrict access to the original owner before starting an older single-user server.
+
+### Shared authorization lifecycle
+
+An operator must update both the exact Serve login at the store and the central authorization list when a login changes. A configured socket is required on every request, including release downloads. The broker can serve this list independently of browser sign-in. Never drop the socket overlay as an outage workaround. Verify a newly loaded broker policy revision before confirming offboarding.

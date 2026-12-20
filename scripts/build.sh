@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
+  bash scripts/verify-tag.sh "$GITHUB_REF_NAME"
   test "$GITHUB_REF_NAME" = "v$(sed -n 's/^const version = "\(.*\)"$/\1/p' internal/client/cli.go)" || { echo "Tag differs from CLI version" >&2; exit 1; }
 fi
 out=${DOTFILES_BUILD_DIR:-dist}

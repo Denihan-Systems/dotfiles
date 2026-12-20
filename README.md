@@ -1,6 +1,15 @@
+<p>
+  <a href="https://github.com/Denihan-Systems">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/brand/denihan-systems-white.png">
+      <img src=".github/brand/denihan-systems-black.png" width="240" alt="Denihan Systems">
+    </picture>
+  </a>
+</p>
+
 # ⌘ Dotfiles
 
-[Denihan Systems](https://github.com/Denihan-Systems) · Encrypted configuration sync for Macs on a Tailscale network
+**Encrypted configuration sync for Macs on a Tailscale network.**
 
 Choose the files and settings you want to share, preview the changes with `dotfiles sync -n`, then run `dotfiles sync` on each Mac. The CLI encrypts each revision locally. A self-hosted Laravel Go service stores a separate history for each user.
 

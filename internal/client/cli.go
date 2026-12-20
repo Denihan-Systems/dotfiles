@@ -18,7 +18,7 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.5.5"
+const version = "2.5.6"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
 const help = `Dotfiles  ·  Private Mac sync

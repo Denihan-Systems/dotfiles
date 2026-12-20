@@ -104,6 +104,16 @@ Incoming selection edits may reformat TOML and remove comments. Concurrent rule 
 
 ## CLI updates
 
+For an existing installation, connect to Tailscale and run:
+
+```sh
+"$HOME/.local/bin/dotfiles" self-update --check
+"$HOME/.local/bin/dotfiles" self-update --yes
+"$HOME/.local/bin/dotfiles" version
+```
+
+The version offered comes from your store's signed release bundle. Moving a Git repository, deploying a new storage server or creating a tag does not update that bundle. If the store offers an older version, ask its maintainer to [publish the CLI release](#publish-a-cli-release). For manual installation use [Denihan Systems releases](https://github.com/Denihan-Systems/dotfiles/releases/latest) and verify the binary against the checksum for the same tag. Keep your private configuration and signing keys in place.
+
 Starting with v2.4.0, `sync`, `push`, `pull` and `restore` check compatibility on the first request to the private store. A current client makes no extra request. The service offers the GitHub Actions binaries approved for that deployment. Sync never builds source or needs a GitHub login.
 
 ```console
@@ -278,7 +288,7 @@ The maintainer sets the version in `internal/client/cli.go`, signs the commit an
 ```sh
 (
   set -eu
-  tag=v2.5.5
+  tag=v2.5.6
   git verify-tag "$tag"
   test "$(git rev-parse "$tag^{commit}")" = "$(git rev-parse HEAD)"
   test -z "$(git status --porcelain)"

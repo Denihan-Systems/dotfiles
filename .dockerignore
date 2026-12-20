@@ -1,0 +1,6 @@
+**
+!go.mod
+!go.sum
+!internal/protocol/*.go
+!server/**/*.go
+**/*_test.go

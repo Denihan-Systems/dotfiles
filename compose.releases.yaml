@@ -1,0 +1,11 @@
+services:
+  store:
+    environment:
+      DOTFILES_RELEASES: /releases
+    volumes:
+      - type: bind
+        source: ${DOTFILES_RELEASE_DIR:-/srv/dotfiles/releases}
+        target: /releases
+        read_only: true
+        bind:
+          create_host_path: false

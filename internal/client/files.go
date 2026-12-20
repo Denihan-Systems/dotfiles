@@ -1,0 +1,180 @@
+package client
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+)
+
+type file struct {
+	Text   string
+	Exists bool
+	Mode   fs.FileMode
+}
+
+func readFile(root *os.Root, p string) (file, error) {
+	for dir := filepath.Dir(p); dir != "."; dir = filepath.Dir(dir) {
+		info, e := root.Lstat(dir)
+		if errors.Is(e, fs.ErrNotExist) {
+			continue
+		}
+		if e != nil {
+			return file{}, e
+		}
+		if !info.IsDir() {
+			return file{}, fmt.Errorf("%s: linked or invalid parent", p)
+		}
+	}
+	info, e := root.Lstat(p)
+	if errors.Is(e, fs.ErrNotExist) {
+		return file{}, nil
+	}
+	if e != nil {
+		return file{}, e
+	}
+	if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return file{}, fmt.Errorf("%s: linked or special file", p)
+	}
+	f, e := root.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if e != nil {
+		return file{}, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !os.SameFile(info, st) {
+		return file{}, fmt.Errorf("%s changed during read", p)
+	}
+	b, e := bounded(f, 1<<20)
+	if e != nil {
+		return file{}, fmt.Errorf("%s: %w", p, e)
+	}
+	return file{string(b), true, info.Mode().Perm()}, nil
+}
+
+// Project flat key=value settings into independent resources. Reject ambiguous
+// lines so an app's other settings never get copied into a snapshot.
+func project(p string, f file, keys []string) (map[string]string, error) {
+	values := map[string]string{}
+	if !f.Exists {
+		return values, nil
+	}
+	if len(keys) == 0 {
+		values[p] = f.Text
+	} else {
+		for _, line := range strings.Split(f.Text, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "[") {
+				return nil, fmt.Errorf("%s: sectioned input unsupported", p)
+			}
+			k, v, ok := strings.Cut(line, "=")
+			k = strings.TrimSpace(k)
+			if !ok || !slices.Contains(keys, k) {
+				continue
+			}
+			id := p + "#" + k
+			if _, seen := values[id]; seen {
+				return nil, fmt.Errorf("%s: duplicate key", id)
+			}
+			values[id] = strings.TrimSpace(v)
+		}
+	}
+	for id, v := range values {
+		if e := validateText(id, v); e != nil {
+			return nil, e
+		}
+	}
+	return values, nil
+}
+func render(p string, old file, keys []string, values map[string]string) (string, error) {
+	if len(keys) == 0 {
+		return values[p], nil
+	}
+	text := old.Text
+	for _, key := range keys {
+		v, ok := values[p+"#"+key]
+		if !ok {
+			continue
+		}
+		if strings.ContainsAny(v, "\r\n") {
+			return "", errors.New("multiline setting rejected")
+		}
+		lines := strings.Split(text, "\n")
+		found := false
+		for i, line := range lines {
+			k, _, ok := strings.Cut(line, "=")
+			if ok && strings.TrimSpace(k) == key {
+				lines[i] = k + "= " + v
+				found = true
+			}
+		}
+		if found {
+			text = strings.Join(lines, "\n")
+		} else {
+			if text != "" && !strings.HasSuffix(text, "\n") {
+				text += "\n"
+			}
+			text += key + " = " + v + "\n"
+		}
+	}
+	return text, nil
+}
+func checkLocal(root *os.Root, p string, want file) error {
+	got, e := readFile(root, p)
+	if e != nil {
+		return e
+	}
+	if got != want {
+		return fmt.Errorf("%s changed during sync. Retry", p)
+	}
+	return nil
+}
+func apply(root *os.Root, p string, old file, text string) error {
+	if len(text) > 1<<20 {
+		return errors.New("rendered file too large")
+	}
+	if e := root.MkdirAll(filepath.Dir(p), 0700); e != nil {
+		return e
+	}
+	tmp := filepath.Join(filepath.Dir(p), ".dotfiles-"+generateKey()[:16])
+	f, e := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	defer root.Remove(tmp)
+	mode := fs.FileMode(0600)
+	if old.Exists {
+		mode = old.Mode
+	}
+	if _, e = f.WriteString(text); e == nil {
+		e = f.Chmod(mode)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	if err := f.Close(); e == nil {
+		e = err
+	}
+	if e != nil {
+		return e
+	}
+	if e = checkLocal(root, p, old); e != nil {
+		return e
+	}
+	if !old.Exists {
+		if e = root.Link(tmp, p); e != nil {
+			return e
+		}
+		if e = root.Remove(tmp); e != nil {
+			return e
+		}
+	} else {
+		if e = root.Rename(tmp, p); e != nil {
+			return e
+		}
+	}
+	return checkLocal(root, p, file{text, true, mode})
+}

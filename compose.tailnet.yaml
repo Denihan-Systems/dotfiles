@@ -1,0 +1,11 @@
+services:
+  store:
+    environment:
+      TAILNET_AUTH_SOCKET: /run/store/auth.sock
+    volumes:
+      - type: bind
+        source: ${TAILNET_SOCKET_DIR:-/srv/denihan-auth/store-socket}
+        target: /run/store
+        read_only: true
+        bind:
+          create_host_path: false

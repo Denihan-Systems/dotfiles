@@ -1,0 +1,40 @@
+name: dotfiles
+services:
+  store:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 30s
+    # Host Tailscale Serve proxies only the server's loopback listener.
+    network_mode: host
+    env_file: ${DOTFILES_ENV_FILE:-/etc/dotfiles.env}
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SERVER_HOST: 127.0.0.1
+      SERVER_PORT: "18943"
+      SERVER_MAX_CONNECTIONS: "128"
+      SERVER_BODY_TIMEOUT: "15"
+      DOTFILES_DATA: /data
+      GOMEMLIMIT: 180MiB
+    volumes:
+      - type: bind
+        source: ${DOTFILES_DATA_DIR:-/srv/dotfiles/data}
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "/app/dotfiles-server", "health"]
+      interval: 30s
+      start_interval: 1s
+      start_period: 10s
+      timeout: 5s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    logging:
+      driver: local

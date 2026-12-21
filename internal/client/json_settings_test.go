@@ -117,3 +117,45 @@ func TestJSONSettingsValidation(t *testing.T) {
 	c.Files = []string{"p"}
 	fails(t, c.validate(), "invalid settings")
 }
+
+func TestStopSharingJSONSettings(t *testing.T) {
+	a, b, store := pair(t)
+	const path = ".app/settings.json"
+	const config = ".config/dotfiles/config.toml"
+	configure := func(e *Engine, keys string) {
+		e.Path = filepath.Join(e.Home, config)
+		put(t, *e, config, fmt.Sprintf("endpoint=%q\nkey=%q\nsync_config=true\n[json_settings]\n%q=[%s]\n", e.Endpoint, e.Key, path, keys))
+		var err error
+		e.Config, err = loadConfig(e.Path)
+		must(t, err)
+		e.SkipUpdate = true
+	}
+	for _, e := range []*Engine{&a, &b} {
+		configure(e, "'width','palette','optional'")
+	}
+	put(t, a, path, `{"width":80,"palette":"blue"}`)
+	must(t, a.run())
+	must(t, b.run())
+	put(t, b, path, `{"width":80,"palette":"green"}`)
+	configure(&a, "'width'")
+	a.Drop = true
+	for _, e := range []*Engine{&a, &b} {
+		var output strings.Builder
+		e.Say = func(format string, args ...any) { fmt.Fprintf(&output, format+"\n", args...) }
+		must(t, e.run())
+		for _, key := range []string{"palette", "optional"} {
+			if !strings.Contains(output.String(), "Stop tracking ~/"+path+"#"+key+" (JSON)") {
+				t.Fatal(output.String())
+			}
+		}
+		if strings.Contains(output.String(), "Absent") || strings.Contains(output.String(), "#width") {
+			t.Fatal(output.String())
+		}
+	}
+	expect(t, b, path, `{"width":80,"palette":"green"}`)
+	head, _, err := b.get(0)
+	must(t, err)
+	if _, ok := head.Files[path+"#palette"]; ok || head.Files[path+"#width"] != "80" || store.head() != 2 {
+		t.Fatal(head.Files)
+	}
+}

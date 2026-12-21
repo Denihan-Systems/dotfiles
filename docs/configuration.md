@@ -60,7 +60,7 @@ review = [".t3/userdata/keybindings.json"]
 ".t3/userdata/settings.json" = ["idleCompaction"]
 ```
 
-Quit the app before applying incoming settings so it cannot save stale preferences over the changes. If a selected key already differs on the receiving device, choose a value explicitly, for example with `dotfiles sync --resolve 'remote:.t3/userdata/client-settings.json#chatWidth'`. Keep machine-specific profiles, device IDs, connection data and credentials out of the selection.
+Quit the app before applying incoming settings so it cannot save stale preferences over the changes. If a selected key already differs on the receiving device, choose a value explicitly, for example with `dotfiles sync --resolve 'remote:.t3/userdata/client-settings.json#chatWidth'`. Keep machine-specific profiles, device IDs, connection data and credentials out of the selection. To keep themes local, leave published theme files and the default theme and appearance keys out of the shared rules. A published theme can appear alongside a locally imported copy.
 
 ## Config reference
 
@@ -121,7 +121,9 @@ Set `sync_config = false` locally to stop sharing rules on that device. Each new
 
 ## Stop tracking a path
 
-Remove the path from `files` or `[settings]` and from `review`. Ordinary sync preserves the last shared copy for other devices. Deleting a local file alone produces a missing-file warning.
+Remove a whole file from `files` and `review`. For individual settings, remove the keys from `[settings]` or `[json_settings]`. If no keys remain for the path, remove its entry and any matching `review` item. With shared rules, make the edit on one device. The preview lists each added or removed key as `path#key`, even if it is absent locally.
+
+Ordinary sync preserves the last shared copy for other devices. Deleting a local file alone produces a missing-file warning.
 
 To remove entries from the **next snapshot**, use a device that has already synced and still tracks everything you want to keep. Review every line labeled `Untrack`. This option covers **all** untracked entries, including individual settings.
 

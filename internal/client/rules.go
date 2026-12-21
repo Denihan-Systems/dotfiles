@@ -202,10 +202,23 @@ func (e Engine) describeRules(a, b trackingRules) {
 	if !maps.Equal(a.Standalone, b.Standalone) {
 		e.Say("    Change standalone tools")
 	}
-	if !reflect.DeepEqual(a.Settings, b.Settings) || !reflect.DeepEqual(a.JSONSettings, b.JSONSettings) {
-		e.Say("    Change selected settings")
-	}
+	e.describeSettings("flat", a.Settings, b.Settings)
+	e.describeSettings("JSON", a.JSONSettings, b.JSONSettings)
 	if a.Discover != b.Discover {
 		e.Say("    Discovery enabled: %t", b.Discover)
 	}
+}
+
+func (e Engine) describeSettings(format string, before, after map[string][]string) {
+	describe := func(action string, from, to map[string][]string) {
+		for _, path := range slices.Sorted(maps.Keys(from)) {
+			for _, key := range from[path] {
+				if !slices.Contains(to[path], key) {
+					e.Say("    %s ~/%s#%s (%s)", action, path, key, format)
+				}
+			}
+		}
+	}
+	describe("Stop tracking", before, after)
+	describe("Track", after, before)
 }

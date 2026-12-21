@@ -36,6 +36,26 @@ The server can advertise an available version and a minimum supported version. O
 
 The updater verifies the manifest signature, platform checksum, and executable version before replacing the binary. It refuses downgrades and symlinks. A failed restart restores the old executable. For a later problem, the previous binary is at `~/.local/bin/.dotfiles-rollback`. Check its version against the server minimum before using it.
 
+## Use an organization release server
+
+By default the CLI uses your sync server for signed updates. To choose a separate release origin, put these settings above the first table in your private config. Obtain the organization's Ed25519 release key independently.
+
+```toml
+release_endpoint = "https://updates.example.org"
+release_public_key = "ssh-ed25519 REPLACE_WITH_ORGANIZATION_RELEASE_KEY"
+```
+
+The override is local to this device. It affects `dotfiles self-update` and the update checks during sync. Snapshots continue to use `endpoint`. Vendor tools run their usual commands during `dotfiles update`.
+
+Serve the signed bundle over HTTPS at these routes, with no redirects. The CLI sends no store bearer token to another origin, so the release server must permit these reads, for example over an organization's private network.
+
+| GET route | Content |
+| --- | --- |
+| `/v1/release` | Signed `release.json` produced by `sign-release` |
+| `/v1/release/VERSION/PLATFORM` | Corresponding binary, for example `/v1/release/2.7.0/darwin-arm64` serves `dotfiles-darwin-arm64` |
+
+Publish the binaries before switching the manifest. Test with `dotfiles self-update --check`. The CLI verifies the signature and downloaded checksum and never falls back to another source. The sync store's minimum client version still applies. If the release origin is behind that minimum, publish a compatible signed build there before syncing. Remove `release_endpoint` and restore the original trusted release key to return to the default.
+
 ## Prepare a signed bundle
 
 These steps are for maintainers distributing the CLI through a storage server.

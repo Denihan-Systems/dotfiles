@@ -74,7 +74,7 @@ To leave a tool under Homebrew management, omit its standalone entry. To manage 
 
 Add `codex = "codex"` to your existing `[standalone]` table for automatic installation. Dotfiles verifies the SHA-256 of the [OpenAI installer](https://chatgpt.com/codex/install.sh) before running it with `CODEX_NON_INTERACTIVE=1`. A changed installer stops setup until the pin is reviewed. Dotfiles checks for `codex-cli` in the version output before removing the [Homebrew CLI cask](https://formulae.brew.sh/cask/codex). The desktop app is separate.
 
-If you already installed the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), no config change is needed for updates. Put `~/.local/bin` first on `PATH`. Run `dotfiles update codex -n` to preview or `dotfiles update codex --no-cleanup` to run just `codex update`. Codex manages its own downloads during updates and may restart its background server, interrupting active work. The CLI has no read-only update check, so `--check` skips it.
+If you already installed the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), no config change is needed for updates. Put `~/.local/bin` first on `PATH`. Run `dotfiles update codex -n` to preview or `dotfiles update codex --no-cleanup` to run just `codex update`. Codex manages its own downloads during updates and may restart its background server, interrupting active work. The CLI has no read-only update check, so `--check` skips it. Normal output hides successful installer events. Use `-v` to see the raw Codex log.
 
 ### Custom installers
 

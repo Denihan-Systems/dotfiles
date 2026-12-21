@@ -316,7 +316,7 @@ func (e Engine) recheck(root *os.Root, p plan) error {
 	return nil
 }
 func (e Engine) ids(path string) []string {
-	keys := e.Settings[path]
+	keys := e.settingKeys(path)
 	if len(keys) == 0 {
 		return []string{path}
 	}
@@ -360,6 +360,7 @@ func direction(base string, l string, hasL bool, r string, hasR bool) string {
 }
 func (e Engine) paths() []string {
 	paths := append(slices.Clone(e.Files), slices.Collect(maps.Keys(e.Settings))...)
+	paths = append(paths, slices.Collect(maps.Keys(e.JSONSettings))...)
 	slices.Sort(paths)
 	return paths
 }
@@ -372,7 +373,7 @@ func (e Engine) localChanges(root *os.Root, s State) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		data, err := project(path, f, e.Settings[path])
+		data, err := e.project(path, f)
 		if err != nil {
 			return false, err
 		}
@@ -388,14 +389,14 @@ func (e Engine) localChanges(root *os.Root, s State) (bool, error) {
 func (e Engine) tracked(id string) bool {
 	path, key, setting := strings.Cut(id, "#")
 	if setting {
-		return slices.Contains(e.Settings[path], key)
+		return slices.Contains(e.settingKeys(path), key)
 	}
 	return slices.Contains(e.Files, path)
 }
 func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 	p := plan{local: map[string]file{}, write: map[string]string{}, publish: map[string]string{}, baseline: map[string]string{}}
 	if e.Drop {
-		if e.Daemon || e.Pull || e.Push || e.Restore != "" || s.Received == 0 || len(e.Files)+len(e.Settings) == 0 {
+		if e.Daemon || e.Pull || e.Push || e.Restore != "" || s.Received == 0 || len(e.Files)+len(e.Settings)+len(e.JSONSettings) == 0 {
 			return p, errors.New("drop requires a paired foreground sync with a nonempty selection")
 		}
 		for _, id := range slices.Sorted(maps.Keys(head.Files)) {
@@ -430,8 +431,7 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 			return p, err
 		}
 		p.local[path] = f
-		keys := e.Settings[path]
-		values, err := project(path, f, keys)
+		values, err := e.project(path, f)
 		if err != nil {
 			return p, err
 		}
@@ -464,6 +464,11 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 				} else if d == "outgoing" {
 					d = "dirty"
 				}
+			}
+			// A selected preference can already have a different default on
+			// the receiving device. Resolve that key without moving the file.
+			if d == "preexisting" && e.JSONSettings[path] != nil {
+				d = "conflict"
 			}
 			if e.Resolve[id] != "" && d != "conflict" {
 				return p, fmt.Errorf("%s is no longer conflicted. Review again", id)
@@ -518,11 +523,11 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 			}
 		}
 		if len(edits) > 0 {
-			data, err := render(path, f, keys, edits)
+			data, err := e.render(path, f, edits)
 			if err != nil {
 				return p, err
 			}
-			got, err := project(path, file{Text: data, Exists: true}, keys)
+			got, err := e.project(path, file{Text: data, Exists: true})
 			if err != nil {
 				return p, err
 			}
@@ -604,7 +609,7 @@ func (e Engine) discover(root *os.Root, s *State) error {
 			return nil
 		}
 		if d.Type().IsRegular() && !seen[p] {
-			if !first && !slices.Contains(e.Files, p) && e.Settings[p] == nil {
+			if !first && !slices.Contains(e.Files, p) && e.settingKeys(p) == nil {
 				count++
 				if count <= 10 {
 					e.Say("  + New file %q · add to files to share", p)

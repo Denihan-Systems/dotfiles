@@ -23,10 +23,11 @@ type trackingRules struct {
 	Settings      map[string][]string
 	Discover      bool
 	Standalone    map[string]string
+	JSONSettings  map[string][]string `json:",omitempty"`
 }
 
 func (c Config) rules() trackingRules {
-	return trackingRules{c.Files, c.Review, c.Settings, c.Discover, c.Standalone}
+	return trackingRules{c.Files, c.Review, c.Settings, c.Discover, c.Standalone, c.JSONSettings}
 }
 
 type rulesPlan struct {
@@ -73,6 +74,7 @@ func (e *Engine) planRules(head Revision, s State) (rulesPlan, error) {
 			return p, errors.New("noncanonical shared tracking rules")
 		}
 		e.Files, e.Review, e.Settings, e.Discover, e.Standalone = r.Files, r.Review, r.Settings, r.Discover, r.Standalone
+		e.JSONSettings = r.JSONSettings
 		if err := e.validate(); err != nil {
 			return p, err
 		}
@@ -200,7 +202,7 @@ func (e Engine) describeRules(a, b trackingRules) {
 	if !maps.Equal(a.Standalone, b.Standalone) {
 		e.Say("    Change standalone tools")
 	}
-	if !reflect.DeepEqual(a.Settings, b.Settings) {
+	if !reflect.DeepEqual(a.Settings, b.Settings) || !reflect.DeepEqual(a.JSONSettings, b.JSONSettings) {
 		e.Say("    Change selected settings")
 	}
 	if a.Discover != b.Discover {

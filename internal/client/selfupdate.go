@@ -21,11 +21,18 @@ import (
 const resumedEnv = "DOTFILES_RESUMED_VERSION"
 
 func (c Config) releaseFile(suffix string, max int64, label string) (data []byte, err error) {
-	req, err := http.NewRequest("GET", c.Endpoint+protocol.ReleaseRoute+suffix, nil)
+	origin := c.ReleaseEndpoint
+	if origin == "" {
+		origin = c.Endpoint
+	}
+	req, err := http.NewRequest("GET", origin+protocol.ReleaseRoute+suffix, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token())
+	// The snapshot credential belongs only to the configured store.
+	if origin == c.Endpoint {
+		req.Header.Set("Authorization", "Bearer "+c.token())
+	}
 	transport := *client
 	if suffix != "" {
 		transport.Timeout = 2 * time.Minute
@@ -75,38 +82,54 @@ func (e Engine) selfUpdate(check bool) error {
 	return e.offerCLI(m, false)
 }
 
-// Use the headers on the existing head fetch as hints only. Only a verified,
-// domain-separated release signature can authorize a download and replacement.
+// The store controls protocol compatibility even when an organization
+// publishes its own signed CLI. Never use a store hint to select a mirror build.
 func (e Engine) checkUpdate(h http.Header) error {
-	latest, min := h.Get(protocol.LatestHeader), h.Get(protocol.MinimumHeader)
-	if latest == "" && min == "" {
-		return nil
-	}
-	if !protocol.ClientVersion(latest) || !protocol.ClientVersion(min) || protocol.Newer(latest, min) {
-		return errors.New("invalid release headers")
-	}
-	if !protocol.Newer(version, latest) {
-		return nil
-	}
-	required := protocol.Newer(version, min)
-	if e.Dry || e.Daemon || e.SkipUpdate || os.Getenv(resumedEnv) == version {
-		if required {
-			return fmt.Errorf("CLI %s or newer required. Run dotfiles self-update", min)
+	latest, minimum := h.Get(protocol.LatestHeader), h.Get(protocol.MinimumHeader)
+	override := e.ReleaseEndpoint != "" && e.ReleaseEndpoint != e.Endpoint
+	if latest != "" || minimum != "" {
+		if !protocol.ClientVersion(latest) || !protocol.ClientVersion(minimum) || protocol.Newer(latest, minimum) {
+			return errors.New("invalid release headers")
 		}
-		if !e.SkipUpdate {
+	}
+	if !override && (latest == "" || !protocol.Newer(version, latest)) {
+		return nil
+	}
+	required := minimum != "" && protocol.Newer(version, minimum)
+	if e.Daemon || e.SkipUpdate || os.Getenv(resumedEnv) == version || (e.Dry && !override) {
+		if required {
+			return fmt.Errorf("CLI %s or newer required. Run dotfiles self-update", minimum)
+		}
+		if !override && !e.SkipUpdate {
 			e.Say("  ↑ CLI %s available · run dotfiles self-update", latest)
 		}
 		return nil
 	}
 	m, err := e.latestCLI()
-	if err != nil || m.Version != latest || m.Minimum != min {
-		if err == nil {
-			err = errors.New("release changed during check")
-		}
+	if err == nil && !override && (m.Version != latest || m.Minimum != minimum) {
+		err = errors.New("release changed during check")
+	}
+	if err != nil {
 		if required {
 			return err
 		}
 		e.Say("  ! Skipping optional update · %v", err)
+		return nil
+	}
+	if required && protocol.Newer(m.Version, minimum) {
+		return fmt.Errorf("store requires CLI %s or newer, release endpoint offers %s", minimum, m.Version)
+	}
+	if !protocol.Newer(version, m.Version) {
+		return nil
+	}
+	if required && protocol.Newer(m.Minimum, minimum) {
+		m.Minimum = minimum
+	}
+	if e.Dry {
+		if protocol.Newer(version, m.Minimum) {
+			return fmt.Errorf("CLI %s or newer required. Run dotfiles self-update", m.Minimum)
+		}
+		e.Say("  ↑ CLI %s available · run dotfiles self-update", m.Version)
 		return nil
 	}
 	return e.offerCLI(m, true)
@@ -160,7 +183,7 @@ func (e Engine) offerCLI(m manifest, resume bool) error {
 		}
 	} else if e.Path != "" {
 		c, err := readConfig(e.Path, true)
-		if err != nil || c.Key != e.Key || c.Signing != e.Signing || c.ReleasePublicKey != e.ReleasePublicKey || c.Endpoint != e.Endpoint {
+		if err != nil || c.Key != e.Key || c.Signing != e.Signing || c.ReleasePublicKey != e.ReleasePublicKey || c.Endpoint != e.Endpoint || c.ReleaseEndpoint != e.ReleaseEndpoint {
 			return errors.New("configuration changed. Retry self-update")
 		}
 	}

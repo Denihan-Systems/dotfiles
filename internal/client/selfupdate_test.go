@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -195,11 +196,94 @@ func TestSyncResumesAfterUpgrade(t *testing.T) {
 	cfg := filepath.Join(a.Home, ".config/dotfiles/config.toml")
 	original, err := os.ReadFile(cfg)
 	must(t, err)
-	must(t, os.WriteFile(cfg, append([]byte("future_option = true\n"), original...), 0600))
+	// A second installation uses a separately hosted release without
+	// relying on store headers, credentials or downloads.
+	s.restart(t, "")
+	bundle := fixtureBundle(t, a.Config, "9.0.0", "2.3.1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("unexpected store credential")
+		}
+		switch r.URL.Path {
+		case protocol.ReleaseRoute:
+			w.Write(bundle.raw)
+		case protocol.ReleaseRoute + "/9.0.0/" + runtime.GOOS + "-" + runtime.GOARCH:
+			w.Write([]byte(candidateScript))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	extra := fmt.Sprintf("future_option = true\nrelease_endpoint = %q\n", server.URL)
+	must(t, os.WriteFile(cfg, append([]byte(extra), original...), 0600))
 	_, err = loadConfig(cfg)
 	fails(t, err, "unknown config field")
 	if out := run("", "self-update", "--yes"); !strings.Contains(out, "Downloaded ") || strings.ContainsAny(out, "\r\033") {
 		t.Fatal(out)
 	}
 	expect(t, a, ".local/bin/dotfiles", candidateScript)
+}
+
+func TestReleaseEndpoint(t *testing.T) {
+	a, _, s := pair(t)
+	a.Signing = testSigning(t)
+	bundle := fixtureBundle(t, a.Config, "8.0.0", "2.3.1")
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("sent store token to release server")
+		}
+		switch r.URL.Path {
+		case protocol.ReleaseRoute:
+			w.Write(bundle.raw)
+		case protocol.ReleaseRoute + "/8.0.0/linux-arm64":
+			w.Write([]byte(candidateScript))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mirror.Close()
+	a.ReleaseEndpoint = mirror.URL
+	must(t, a.validate())
+	must(t, a.selfUpdate(true))
+	data, err := a.releaseFile("/8.0.0/linux-arm64", protocol.BinaryLimit, "")
+	must(t, err)
+	if string(data) != candidateScript {
+		t.Fatal("wrong binary")
+	}
+	// A store without release headers still checks the configured origin.
+	fails(t, a.run(), "only replaces")
+	if s.head() != 0 {
+		t.Fatal("wrote before upgrade")
+	}
+	a.SkipUpdate = true
+	put(t, a, zed, "local")
+	must(t, a.run())
+	a.SkipUpdate = false
+	s.restart(t, fixtureBundle(t, a.Config, "9.0.0", "8.1.0").dir)
+	fails(t, a.run(), "store requires CLI 8.1.0")
+	a.ReleaseEndpoint = a.Endpoint
+	must(t, a.selfUpdate(true))
+	a.ReleaseEndpoint = mirror.URL
+	mirror.Close()
+	if a.selfUpdate(true) == nil {
+		t.Fatal("fell back to store")
+	}
+	if a.run() == nil {
+		t.Fatal("bypassed store minimum")
+	}
+}
+
+func TestReleaseEndpointValidation(t *testing.T) {
+	c := Config{Endpoint: "https://store.example.org", Key: generateKey()}
+	for _, bad := range []string{"http://other.example", "https://user@other.example", "https://example.org/", "https://example.org?x", "https://example.org#fragment", "//example.org"} {
+		c.ReleaseEndpoint = bad
+		fails(t, c.validate(), "release_endpoint")
+	}
+	c.ReleaseEndpoint = "https://updates.example.org"
+	must(t, c.validate())
+	raw, err := json.Marshal(c.rules())
+	must(t, err)
+	if strings.Contains(string(raw), "updates.example.org") || strings.Contains(string(raw), "JSONSettings") {
+		t.Fatal(string(raw))
+	}
 }

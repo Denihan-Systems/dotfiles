@@ -43,6 +43,23 @@ The CLI takes the trimmed text after the first `=`, including any inline comment
 
 A single setting appears in a plan as `.config/editor/preferences.conf#theme`. Quote that entire name when using it with `export` or `--resolve`.
 
+### Selected JSON preferences
+
+Starting with Dotfiles 2.7.0, use `[json_settings]` for top-level keys in a JSON object. Upgrade participating devices before adopting these shared rules. Each selected value syncs independently, including the entire subtree if it is an object or array. Unselected values stay local. Applying changes can reformat the JSON. Comments, trailing commas and duplicate top-level keys are unsupported.
+
+For example, you can share T3 Code keybindings and a few preferences. Add the keybindings file to your existing `files` and `review` arrays, then add the table below. Keep the JSON preference files out of `files`.
+
+```toml
+files = [".t3/userdata/keybindings.json"]
+review = [".t3/userdata/keybindings.json"]
+
+[json_settings]
+".t3/userdata/client-settings.json" = ["chatWidth", "fontSizeCode", "wordWrap"]
+".t3/userdata/settings.json" = ["idleCompaction"]
+```
+
+Quit the app before applying incoming settings so it cannot save stale preferences over the changes. If a selected key already differs on the receiving device, choose a value explicitly, for example with `dotfiles sync --resolve 'remote:.t3/userdata/client-settings.json#chatWidth'`. Keep machine-specific profiles, device IDs, connection data and credentials out of the selection.
+
 ## Config reference
 
 | Field | Purpose |
@@ -54,9 +71,11 @@ A single setting appears in a plan as `.config/editor/preferences.conf#theme`. Q
 | `discover` | Suggest newly seen filenames under `~/.config`. Enabled by `init`. |
 | `sync_config` | Share tracking rules during a full sync. Off by default. |
 | `manual_packages` | Skip automatic Homebrew changes and standalone migrations on this device. Off by default. |
+| `release_endpoint` | Optional local [CLI release origin](releases.md#use-an-organization-release-server). Defaults to `endpoint`. |
 | `release_public_key` | Optional Ed25519 public key used to [verify CLI updates](releases.md#update-the-cli). |
 | `[signing]` | Enable SSH signatures for snapshots and define the verification key. |
-| `[settings]` | Map file paths to individual keys. |
+| `[settings]` | Map flat file paths to individual keys. |
+| `[json_settings]` | Map JSON object files to selected top-level keys. |
 | `[standalone]` | Map tool labels to executable names for availability checks or [managed installations](software.md#standalone-tools). |
 | `[installers.NAME]` | Define [local installation, update and check commands](software.md#custom-installers) for a standalone tool. |
 
@@ -87,8 +106,8 @@ dotfiles sync --sync-config
 
 Check whether the preview proposes sharing or adopting rules. Approval saves `sync_config = true` locally. Future full syncs include the rules in an encrypted entry named `#tracking`. Push, pull, restore, and the daemon skip rule changes.
 
-- **Shared** fields are `files`, `review`, `settings`, `discover`, and `standalone`.
-- **Local** fields include the endpoint, secret key, signing and release keys, `manual_packages`, and custom installers and update commands. Local Homebrew choices stay on each device.
+- **Shared** fields are `files`, `review`, `settings`, `json_settings`, `discover`, and `standalone`.
+- **Local** fields include the store and release endpoints, secret key, signing and release keys, `manual_packages`, and custom installers and update commands. Local Homebrew choices stay on each device.
 
 Adopting changes can reformat TOML and remove comments. If rules conflict, export the shared selection to a new file in a private directory. Compare it with the local fields, reconcile the choices, then preview again.
 

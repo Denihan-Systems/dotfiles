@@ -230,3 +230,32 @@ echo "brew $*" >> "$HOME/calls"
 		t.Fatal(string(calls))
 	}
 }
+
+func TestCodexInstallerOutput(t *testing.T) {
+	home := fakeTools(t)
+	must(t, os.WriteFile(filepath.Join(home, "bin/codex"), []byte(`#!/bin/sh
+echo '{"timestampMs":1797815697856,"processPid":58143,"stage":"installer_fetch","outcome":"succeeded","elapsedMs":369,"failure":null}' >&2
+echo '{"stage":"installer_run","outcome":"succeeded","failure":null}'
+if [ "$FAIL" = codex ]; then
+  echo '{"stage":"installer_run","outcome":"failed","failure":"offline"}' >&2
+  echo 'Warning: retry later'
+  exit 1
+fi
+`), 0700))
+	out, err := captureMaintenance(t, "update", "codex")
+	must(t, err)
+	if strings.TrimSpace(out) != "✓ Update complete · cache cleanup complete" {
+		t.Fatal(out)
+	}
+	out, err = captureMaintenance(t, "update", "codex", "-v")
+	must(t, err)
+	if !strings.Contains(out, "installer_fetch") || !strings.Contains(out, "installer_run") {
+		t.Fatal(out)
+	}
+	t.Setenv("FAIL", "codex")
+	out, err = captureMaintenance(t, "update", "codex")
+	fails(t, err, "codex failed")
+	if !strings.Contains(out, "offline") || !strings.Contains(out, "Warning: retry later") || strings.Contains(out, "succeeded") {
+		t.Fatal(out)
+	}
+}

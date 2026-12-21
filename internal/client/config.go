@@ -23,6 +23,7 @@ type Signing struct {
 	PublicKey string `toml:"public_key"`
 }
 type Config struct {
+	ReleaseEndpoint  string               `toml:"release_endpoint,omitempty"`
 	ReleasePublicKey string               `toml:"release_public_key"`
 	Installers       map[string]Installer `toml:"installers"`
 	Endpoint         string               `toml:"endpoint"`
@@ -34,8 +35,9 @@ type Config struct {
 	ManualPackages   bool                 `toml:"manual_packages"`
 	Signing          Signing              `toml:"signing"`
 	Standalone       map[string]string    `toml:"standalone"`
-	// Only the named, flat settings are shared. Other lines stay on this Mac.
-	Settings map[string][]string `toml:"settings"`
+	// Only the selected keys are shared. The rest of each file stays local.
+	JSONSettings map[string][]string `toml:"json_settings,omitempty"`
+	Settings     map[string][]string `toml:"settings"`
 }
 
 var validKey = protocol.ValidKey
@@ -57,10 +59,18 @@ func validateText(p, s string) error {
 func validPath(p string) bool {
 	return strings.IndexFunc(p, unicode.IsControl) < 0 && fs.ValidPath(p) && p != "." && !strings.ContainsAny(p, "#\\\r\n\t\x00") && !sensitivePath.MatchString(p) && !strings.HasPrefix(p, "~") && (!strings.HasPrefix(strings.ToLower(p), ".ssh/") || p == ".ssh/config" || p == ".ssh/allowed_signers")
 }
+func validOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Hostname() != "" && u.User == nil && origin == u.Scheme+"://"+u.Host &&
+		(u.Scheme == "https" || (u.Scheme == "http" && u.Hostname() == "127.0.0.1"))
+}
+
 func (c Config) validate() error {
-	u, e := url.Parse(c.Endpoint)
-	if e != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && u.Hostname() == "127.0.0.1")) {
+	if !validOrigin(c.Endpoint) {
 		return errors.New("endpoint must be an HTTPS origin or http://127.0.0.1:PORT")
+	}
+	if c.ReleaseEndpoint != "" && !validOrigin(c.ReleaseEndpoint) {
+		return errors.New("release_endpoint must be an HTTPS origin or http://127.0.0.1:PORT")
 	}
 	if !validKey(c.Key) {
 		return errors.New("key must be 32 bytes in lowercase hex")
@@ -78,21 +88,23 @@ func (c Config) validate() error {
 		}
 		paths[strings.ToLower(p)] = true
 	}
-	for p, keys := range c.Settings {
-		if !validPath(p) || paths[strings.ToLower(p)] || len(keys) == 0 {
-			return fmt.Errorf("invalid settings file %q", p)
-		}
-		paths[strings.ToLower(p)] = true
-		seen := map[string]bool{}
-		for _, k := range keys {
-			if !simple(k) || seen[k] {
-				return fmt.Errorf("%s: invalid or duplicate setting", p)
+	for _, selections := range []map[string][]string{c.Settings, c.JSONSettings} {
+		for p, keys := range selections {
+			if !validPath(p) || paths[strings.ToLower(p)] || len(keys) == 0 {
+				return fmt.Errorf("invalid settings file %q", p)
 			}
-			seen[k] = true
+			paths[strings.ToLower(p)] = true
+			seen := map[string]bool{}
+			for _, k := range keys {
+				if !simple(k) || seen[k] {
+					return fmt.Errorf("%s: invalid or duplicate setting", p)
+				}
+				seen[k] = true
+			}
 		}
 	}
 	for _, p := range c.Review {
-		if !slices.Contains(c.Files, p) && c.Settings[p] == nil {
+		if !slices.Contains(c.Files, p) && c.settingKeys(p) == nil {
 			return fmt.Errorf("review path %q is not tracked. Remove it from review too or add it to files", p)
 		}
 	}
@@ -104,6 +116,13 @@ func (c Config) validate() error {
 	_, err := c.providers()
 	return err
 }
+func (c Config) settingKeys(path string) []string {
+	if keys := c.JSONSettings[path]; keys != nil {
+		return keys
+	}
+	return c.Settings[path]
+}
+
 func loadConfig(path string) (Config, error) {
 	return readConfig(path, false)
 }
@@ -147,6 +166,7 @@ func initConfig(path, endpoint string) error {
 	return atomicFile(path, []byte(fmt.Sprintf(`endpoint = %q
 key = %q
 discover = true
+# release_endpoint = "https://updates.example.org" # optional signed release origin
 # release_public_key = "ssh-ed25519 ..." # maintainer key for CLI updates
 files = [".zshrc", ".config/zed/settings.json"]
 review = [".zshrc"]

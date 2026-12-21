@@ -56,15 +56,18 @@ func readFile(root *os.Root, p string) (file, error) {
 	return file{string(b), true, info.Mode().Perm()}, nil
 }
 
-// Project flat key=value settings into independent resources. Reject ambiguous
-// lines so an app's other settings never get copied into a snapshot.
-func project(p string, f file, keys []string) (map[string]string, error) {
+// Project selected keys into independent resources. Reject ambiguous
+// input so unrelated settings never get copied into a snapshot.
+func (c Config) project(p string, f file) (map[string]string, error) {
+	keys := c.settingKeys(p)
 	values := map[string]string{}
 	if !f.Exists {
 		return values, nil
 	}
 	if len(keys) == 0 {
 		values[p] = f.Text
+	} else if c.JSONSettings[p] != nil {
+		return projectJSON(p, f, keys)
 	} else {
 		for _, line := range strings.Split(f.Text, "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "[") {
@@ -89,7 +92,11 @@ func project(p string, f file, keys []string) (map[string]string, error) {
 	}
 	return values, nil
 }
-func render(p string, old file, keys []string, values map[string]string) (string, error) {
+func (c Config) render(p string, old file, values map[string]string) (string, error) {
+	keys := c.settingKeys(p)
+	if c.JSONSettings[p] != nil {
+		return renderJSON(p, old, keys, values)
+	}
 	if len(keys) == 0 {
 		return values[p], nil
 	}

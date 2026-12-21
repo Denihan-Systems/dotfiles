@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -34,7 +35,7 @@ func RunCommand(cmd *exec.Cmd, name string, verbose bool) error {
 		label = strings.Join(cmd.Args[:2], " ")
 	}
 	clear := Status(label, false)
-	var log maintenanceLog
+	log := maintenanceLog{codex: name == "codex"}
 	// Sharing a writer makes os/exec serialize both streams. Many updaters
 	// send routine progress to stderr and useful diagnostics to stdout.
 	cmd.Stdout, cmd.Stderr = &log, &log
@@ -70,6 +71,7 @@ var (
 // Bound both individual lines and retained output, including progress bars
 // that use carriage returns or never terminate their last line.
 type maintenanceLog struct {
+	codex                  bool
 	line                   []byte
 	notices, changes, tail []string
 	truncated              bool
@@ -95,7 +97,7 @@ func (l *maintenanceLog) Write(p []byte) (int, error) {
 func (l *maintenanceLog) finishLine() {
 	line := strings.TrimSpace(terminalEscape.ReplaceAllString(string(l.line), ""))
 	l.line = l.line[:0]
-	if line == "" {
+	if line == "" || (l.codex && codexSuccess(line)) {
 		return
 	}
 	l.tail = append(l.tail, line)
@@ -118,4 +120,19 @@ func (l *maintenanceLog) keep(lines []string, line string) []string {
 		return lines
 	}
 	return append(lines, line)
+}
+
+// Codex includes a "failure":null field on successful installer events.
+// Filter before notice matching and before events can displace the error tail.
+func codexSuccess(line string) bool {
+	if !strings.HasPrefix(line, "{") {
+		return false
+	}
+	var event struct {
+		Stage, Outcome string
+		Failure        json.RawMessage
+	}
+	return json.Unmarshal([]byte(line), &event) == nil &&
+		(event.Stage == "installer_fetch" || event.Stage == "installer_run") &&
+		event.Outcome == "succeeded" && string(event.Failure) == "null"
 }

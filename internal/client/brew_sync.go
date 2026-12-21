@@ -179,7 +179,7 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 		prev = &brewState{Shared: packagesSet{}, Installed: maps.Clone(have)}
 		// A paired v2.1 Mac can still receive removals from its verified manifest.
 		old := p.local[software]
-		if old.Exists && s.Base[software] == digest([]byte(old.Text)) {
+		if old.Exists && s.Base[software] == digest([]byte(resourceValue(old.Text, old.executable()))) {
 			prev.Shared, err = decodeSoftware(old.Text)
 			if err != nil {
 				return bp, err

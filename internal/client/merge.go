@@ -38,7 +38,7 @@ func (e Engine) merge(path, out string) error {
 		return err
 	}
 	ancestor, ok := base.Files[path]
-	if !ok || digest([]byte(ancestor)) != s.Base[path] {
+	if !ok || base.resourceDigest(path) != s.Base[path] {
 		return errors.New("common base unavailable. Compare manually")
 	}
 	root, err := os.OpenRoot(e.Home)
@@ -51,7 +51,7 @@ func (e Engine) merge(path, out string) error {
 		return err
 	}
 	remote, ok := r.Files[path]
-	if direction(s.Base[path], local.Text, local.Exists, remote, ok) != "conflict" {
+	if direction(s.Base[path], resourceValue(local.Text, local.executable()), local.Exists, resourceValue(remote, r.executable(path)), ok) != "conflict" {
 		return errors.New("no concurrent edits to merge")
 	}
 	dir, err := os.MkdirTemp("", "dotfiles-merge-")

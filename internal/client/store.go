@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Denihan-Systems/dotfiles/internal/protocol"
@@ -30,6 +31,35 @@ type Revision struct {
 	Changes []string
 	Files   map[string]string
 }
+
+// Keep markers in the encrypted file map so older clients carry them
+// forward when publishing unrelated edits. '#' cannot occur in a path.
+const executablePrefix = "#executable:"
+
+func (r Revision) executable(path string) bool {
+	return r.Files[executablePrefix+path] == "1"
+}
+
+func (r Revision) setExecutable(path string, enabled bool) {
+	if enabled {
+		r.Files[executablePrefix+path] = "1"
+	} else {
+		delete(r.Files, executablePrefix+path)
+	}
+}
+
+// Preserve existing text-only baselines. NUL cannot occur in tracked text.
+func resourceValue(text string, executable bool) string {
+	if executable {
+		return "\x00" + text
+	}
+	return text
+}
+
+func (r Revision) resourceDigest(id string) string {
+	return digest([]byte(resourceValue(r.Files[id], r.executable(id))))
+}
+
 type envelope = protocol.Envelope
 
 var digest = protocol.Digest
@@ -137,6 +167,13 @@ func (c Config) open(b []byte) (Revision, error) {
 	}
 	if json.Unmarshal(env.Body, &r) != nil || r.Number < 1 || r.Files == nil {
 		return r, errors.New("invalid revision")
+	}
+	for id, value := range r.Files {
+		if path, marker := strings.CutPrefix(id, executablePrefix); marker {
+			if _, exists := r.Files[path]; !exists || !validPath(path) || value != "1" {
+				return r, errors.New("invalid executable file marker")
+			}
+		}
 	}
 	return r, nil
 }

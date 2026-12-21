@@ -17,6 +17,8 @@ type file struct {
 	Mode   fs.FileMode
 }
 
+func (f file) executable() bool { return f.Mode&0100 != 0 }
+
 func readFile(root *os.Root, p string) (file, error) {
 	for dir := filepath.Dir(p); dir != "."; dir = filepath.Dir(dir) {
 		info, e := root.Lstat(dir)
@@ -139,7 +141,7 @@ func checkLocal(root *os.Root, p string, want file) error {
 	}
 	return nil
 }
-func apply(root *os.Root, p string, old file, text string) error {
+func apply(root *os.Root, p string, old file, text string, executable bool) error {
 	if len(text) > 1<<20 {
 		return errors.New("rendered file too large")
 	}
@@ -154,7 +156,10 @@ func apply(root *os.Root, p string, old file, text string) error {
 	defer root.Remove(tmp)
 	mode := fs.FileMode(0600)
 	if old.Exists {
-		mode = old.Mode
+		mode = old.Mode &^ 0100
+	}
+	if executable {
+		mode |= 0100
 	}
 	if _, e = f.WriteString(text); e == nil {
 		e = f.Chmod(mode)

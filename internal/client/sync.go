@@ -159,10 +159,12 @@ func (e Engine) run() error {
 		next := Revision{Number: head.Number + 1, Parent: hash, Time: time.Now().UTC(), Files: maps.Clone(head.Files)}
 		for _, id := range slices.Sorted(maps.Keys(p.publish)) {
 			next.Files[id] = p.publish[id]
+			next.setExecutable(id, p.executable[id])
 			next.Changes = append(next.Changes, id)
 		}
 		for _, id := range p.drop {
 			delete(next.Files, id)
+			next.setExecutable(id, false)
 			next.Changes = append(next.Changes, "untrack "+id)
 		}
 		b, err := e.seal(next)
@@ -223,7 +225,7 @@ func (e Engine) run() error {
 			if err = e.checkConfig(); err != nil {
 				return err
 			}
-			if err = apply(root, path, before, data); err != nil {
+			if err = apply(root, path, before, data, p.executable[path]); err != nil {
 				return err
 			}
 			e.Say("  ✓ Applied ~/%s", path)
@@ -231,8 +233,8 @@ func (e Engine) run() error {
 			return err
 		}
 		for _, id := range e.ids(path) {
-			if v, ok := p.baseline[id]; ok {
-				s.Base[id] = digest([]byte(v))
+			if _, ok := p.baseline[id]; ok {
+				s.Base[id] = head.resourceDigest(id)
 			}
 		}
 		if _, ok := p.write[path]; ok {
@@ -329,6 +331,7 @@ func (e Engine) ids(path string) []string {
 
 type plan struct {
 	local                    map[string]file
+	executable               map[string]bool
 	write, publish, baseline map[string]string
 	problems, drop           []string
 	pending                  bool
@@ -366,7 +369,7 @@ func (e Engine) paths() []string {
 }
 
 // The session daemon only pushes. Skip network, decryption and SSH
-// verification while the selected bytes still match the applied state.
+// verification while the selected content and modes match the applied state.
 func (e Engine) localChanges(root *os.Root, s State) (bool, error) {
 	for _, path := range e.paths() {
 		f, err := readFile(root, path)
@@ -379,6 +382,7 @@ func (e Engine) localChanges(root *os.Root, s State) (bool, error) {
 		}
 		for _, id := range e.ids(path) {
 			value, ok := data[id]
+			value = resourceValue(value, id == path && f.executable())
 			if ok && digest([]byte(value)) != s.Base[id] || !ok && s.Base[id] != "" {
 				return true, nil
 			}
@@ -394,20 +398,23 @@ func (e Engine) tracked(id string) bool {
 	return slices.Contains(e.Files, path)
 }
 func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
-	p := plan{local: map[string]file{}, write: map[string]string{}, publish: map[string]string{}, baseline: map[string]string{}}
+	p := plan{
+		local: map[string]file{}, executable: map[string]bool{},
+		write: map[string]string{}, publish: map[string]string{}, baseline: map[string]string{},
+	}
 	if e.Drop {
 		if e.Daemon || e.Pull || e.Push || e.Restore != "" || s.Received == 0 || len(e.Files)+len(e.Settings)+len(e.JSONSettings) == 0 {
 			return p, errors.New("drop requires a paired foreground sync with a nonempty selection")
 		}
 		for _, id := range slices.Sorted(maps.Keys(head.Files)) {
-			if id == rulesID || e.tracked(id) {
+			if id == rulesID || strings.HasPrefix(id, executablePrefix) || e.tracked(id) {
 				continue
 			}
 			previous := s.Base[id]
 			if previous == "" {
 				previous = s.Retired[id]
 			}
-			if previous != digest([]byte(head.Files[id])) {
+			if previous != head.resourceDigest(id) {
 				return p, fmt.Errorf("%q has unseen changes. Review it before untracking", id)
 			}
 			e.Say("  − Untrack ~/%s · keep local file and earlier history", id)
@@ -431,6 +438,8 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 			return p, err
 		}
 		p.local[path] = f
+		// Settings-only edits always retain the destination file's mode.
+		p.executable[path] = f.executable()
 		values, err := e.project(path, f)
 		if err != nil {
 			return p, err
@@ -442,7 +451,8 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 			if err = validateText(id, r); err != nil {
 				return p, err
 			}
-			d := direction(s.Base[id], l, hasL, r, hasR)
+			localX, remoteX := id == path && f.executable(), head.executable(id)
+			d := direction(s.Base[id], resourceValue(l, localX), hasL, resourceValue(r, remoteX), hasR)
 			if e.Restore != "" {
 				if d == "missing" {
 					d = "incoming"
@@ -452,7 +462,8 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 						if err = validateText(id, v); err != nil {
 							return p, err
 						}
-						if !hasL || v != l {
+						remoteX = target.executable(id)
+						if !hasL || v != l || localX != remoteX {
 							d = "incoming"
 							r = v
 						} else {
@@ -465,9 +476,9 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					d = "dirty"
 				}
 			}
-			// A selected preference can already have a different default on
-			// the receiving device. Resolve that key without moving the file.
-			if d == "preexisting" && e.JSONSettings[path] != nil {
+			// A different mode on identical text or an existing JSON default
+			// can be resolved in place without moving the file.
+			if d == "preexisting" && (l == r || e.JSONSettings[path] != nil) {
 				d = "conflict"
 			}
 			if e.Resolve[id] != "" && d != "conflict" {
@@ -481,7 +492,8 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					d = "incoming"
 				}
 			}
-			if e.Daemon && d == "outgoing" && (s.Base[id] == "" || slices.Contains(e.Review, path) || strings.Contains(l, "tool_permissions") || strings.Contains(r, "tool_permissions")) {
+			if e.Daemon && d == "outgoing" && (localX != remoteX || s.Base[id] == "" ||
+				slices.Contains(e.Review, path) || strings.Contains(l, "tool_permissions") || strings.Contains(r, "tool_permissions")) {
 				d = "review"
 			}
 			switch d {
@@ -498,7 +510,10 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					e.Say("  · Pending download ~/%s", id)
 					continue
 				}
-				e.describe("↓", id, l, r, hasL)
+				e.describeResource("↓", id, l, r, hasL, localX, remoteX)
+				if id == path {
+					p.executable[path] = remoteX
+				}
 				edits[id] = r
 				p.baseline[id] = head.Files[id]
 			case "outgoing":
@@ -507,7 +522,7 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					e.Say("  · Pending upload ~/%s", id)
 					continue
 				}
-				e.describe("↑", id, r, l, hasR)
+				e.describeResource("↑", id, r, l, hasR, remoteX, localX)
 				p.publish[id] = l
 				p.baseline[id] = l
 			default:
@@ -519,6 +534,13 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					"dirty":       "sync your local work before restoring",
 					"review":      "run an interactive sync before auto-push",
 				}[d]
+				if d == "conflict" && localX != remoteX {
+					side := "remote"
+					if localX {
+						side = "local"
+					}
+					hint = "only the " + side + " copy is executable by the owner. " + hint
+				}
 				p.problems = append(p.problems, fmt.Sprintf("%s ~/%s — %s", d, id, hint))
 			}
 		}
@@ -548,6 +570,20 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 	}
 	return p, nil
 }
+
+func (e Engine) describeResource(arrow, id, before, after string, exists, beforeX, afterX bool) {
+	if !exists || before != after {
+		e.describe(arrow, id, before, after, exists)
+	}
+	if beforeX != afterX {
+		change := "u-x"
+		if afterX {
+			change = "u+x"
+		}
+		e.Say("  %s Owner execute %s ~/%s", arrow, change, id)
+	}
+}
+
 func verb(exists bool) string {
 	if exists {
 		return "Update"

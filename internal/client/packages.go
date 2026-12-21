@@ -95,7 +95,7 @@ func (e Engine) packages(args []string) error {
 		if e.Dry {
 			return nil
 		}
-		return apply(root, software, old, buf.String())
+		return apply(root, software, old, buf.String(), old.executable())
 	}
 	if len(args) > 1 || len(args) == 1 && args[0] != "install" {
 		return errors.New("see dotfiles packages --help")

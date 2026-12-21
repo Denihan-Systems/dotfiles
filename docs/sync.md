@@ -27,9 +27,11 @@ For each tracked file or setting, the CLI compares your local copy and the lates
 
 Publishing creates a numbered revision containing the complete encrypted snapshot. The CLI checks that the latest revision still matches the plan before applying incoming changes. Each file is written atomically. An interruption can leave a published revision or earlier file changes in place. Preview again before retrying.
 
+For a whole file, `chmod u+x` and `chmod u-x` produce a sync change even when the text stays the same. The preview shows `Owner execute u+x` or `Owner execute u-x`. Review incoming scripts before enabling execution. Dotfiles treats the text and executable bit as one unit, so a local permission change can conflict with a remote text edit. Resolving the conflict selects both from the same side.
+
 ## Handle an existing file
 
-On the first pull, Dotfiles can adopt an identical copy. If an existing file differs, it reports `preexisting` and stops before writing any files. There is no shared starting point for that path yet.
+On the first pull, Dotfiles can adopt an identical copy. If only the owner execute bit differs, use [conflict resolution](#resolve-a-conflict) to choose the mode. If the text differs, Dotfiles reports `preexisting` and stops before writing any files. There is no shared starting point for that path yet.
 
 In a private directory outside your tracked paths, export the server copy and compare it with your local file.
 
@@ -73,11 +75,13 @@ List recent revisions with `dotfiles history --limit 10`. Choose the smallest re
 
 Substitute a revision from your history. Restore can change **multiple files**. It refuses unsynced local edits and leaves items absent from the selected revision alone. Remove `-n` to apply the restore locally. It never publishes, runs package installers, or rewinds the server. To share a restored version, review `dotfiles sync -n` and approve a new sync.
 
+The restored file gets the owner execute bit recorded in the selected revision. Revisions created before 2.8.0 have no executable markers, so restoring from them clears that bit. Exports for manual comparison always start with mode `600`.
+
 ## Publish in the background
 
 After a successful sync, run `dotfiles daemon --interval 30s` in a terminal. The default interval is 30 seconds and the minimum is 5 seconds. Stop it with Ctrl-C. Restart after editing your private config or updating the CLI.
 
-The daemon checks locally and stays offline while nothing has changed. It only pushes. New items, paths on the `review` list, changes involving `tool_permissions`, and conflicts require foreground review. The daemon never applies downloads or runs installers. SSH signing may prompt through your agent.
+The daemon checks locally and stays offline while nothing has changed. It only pushes. New items, owner execute changes, paths on the `review` list, changes involving `tool_permissions`, and conflicts require foreground review. The daemon never applies downloads or runs installers. SSH signing may prompt through your agent.
 
 ## Troubleshooting
 

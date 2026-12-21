@@ -23,7 +23,9 @@ discover = true
 
 Each entry in `files` names a regular file relative to your home directory. Use exact paths without `~/`, wildcards, or directory names alone. The CLI rejects linked files, symlinked parent directories, duplicate paths, and many sensitive paths. It syncs UTF-8 text up to 1 MiB per file, including comments and trailing newlines.
 
-Existing files keep their local permission bits. New files default to `600`. Executable permissions don't travel with the contents.
+Starting with Dotfiles 2.8.0, whole files sync the owner's execute permission along with their contents. New files arrive as `700` for executables and `600` otherwise. On existing files, only the owner execute bit changes. Read, write, group, and other permissions stay local. Syncing individual settings leaves file permissions alone.
+
+Upgrade both devices and run `dotfiles sync` first on the device with the executable scripts. Older snapshots have no executable markers, so the preview shows `↑ Owner execute u+x` for each existing executable. Approve the changes, then sync the other device. Older clients ignore these markers and cannot apply them. No server upgrade or new history is required.
 
 Review the entire file before adding it. The CLI checks for common credential patterns, but it can miss secrets. Keep passwords, tokens, private keys, shell history, and machine-specific values out of shared files. Treat incoming shell startup files as code that can run the next time you open a terminal.
 

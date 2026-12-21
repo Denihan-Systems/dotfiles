@@ -15,7 +15,7 @@ func fakeTools(t *testing.T) string {
 	home := t.TempDir()
 	bin := filepath.Join(home, "bin")
 	must(t, os.Mkdir(bin, 0700))
-	for _, tool := range []string{"brew", "mise", "vp", "pass-cli", "rustup", "skills", "mo", "uv", "bun", "npm"} {
+	for _, tool := range []string{"brew", "mise", "vp", "pass-cli", "codex", "rustup", "skills", "mo", "uv", "bun", "npm"} {
 		must(t, os.WriteFile(filepath.Join(bin, tool), []byte(`#!/bin/sh
 set -eu
 test "$PWD" = "$HOME"
@@ -212,7 +212,7 @@ test "$HOMEBREW_FORBIDDEN_CASKS" = existing
 test "$HOMEBREW_NO_CLEANUP_FORMULAE" = existing
 echo "brew $*" >> "$HOME/calls"
 `), 0700))
-	for _, tool := range []string{"vp", "pass-cli"} {
+	for _, tool := range []string{"vp", "pass-cli", "codex"} {
 		link := filepath.Join(home, "bin", tool)
 		dest := filepath.Join(home, "Cellar", tool)
 		must(t, os.MkdirAll(filepath.Dir(dest), 0700))
@@ -226,7 +226,7 @@ echo "brew $*" >> "$HOME/calls"
 	must(t, Run([]string{"update", "--yes"}))
 	calls, err := os.ReadFile(filepath.Join(home, "calls"))
 	must(t, err)
-	if !strings.Contains(string(calls), "brew upgrade --formula") || strings.Contains(string(calls), "vp upgrade") || strings.Contains(string(calls), "pass-cli update") {
+	if !strings.Contains(string(calls), "brew upgrade --formula") || strings.Contains(string(calls), "vp upgrade") || strings.Contains(string(calls), "pass-cli update") || strings.Contains(string(calls), "codex update") {
 		t.Fatal(string(calls))
 	}
 }

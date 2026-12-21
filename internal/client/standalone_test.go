@@ -44,7 +44,7 @@ func TestViteMigration(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a.Home, "calls")); !os.IsNotExist(err) {
 		t.Fatal("removed a working package")
 	}
-	dest := vendors["vite-plus"].path
+	dest := vendors["vite-plus"].Path
 	put(t, a, dest, `#!/bin/sh
 echo "$@" >> "$HOME/checks"
 if [ "$1" = --version ]; then echo 'vp v1.11.0'; fi
@@ -130,7 +130,7 @@ func TestFailedReplacementKeepsBrew(t *testing.T) {
 	a, _, _ := brewPair(t)
 	a.Standalone = map[string]string{"laravel": "laravel"}
 	put(t, a, "formula", "tree-sitter-cli\nlaravel-cli\n")
-	dest := vendors["laravel"].path
+	dest := vendors["laravel"].Path
 	put(t, a, dest, "#!/bin/sh\necho 'other tool'\n")
 	must(t, os.Chmod(filepath.Join(a.Home, dest), 0755))
 	fails(t, a.run(), "Homebrew kept")
@@ -146,7 +146,7 @@ func TestStaleManifestConverges(t *testing.T) {
 	a.Standalone = map[string]string{"proton-pass-cli": "pass-cli"}
 	put(t, a, "formula", "tree-sitter-cli\nprotonpass/tap/pass-cli\n")
 	put(t, a, software, "Formula=['tree-sitter-cli','protonpass/tap/pass-cli']\nCask=[]\n")
-	dest := vendors["proton-pass-cli"].path
+	dest := vendors["proton-pass-cli"].Path
 	put(t, a, dest, "#!/bin/sh\necho 'Proton Pass CLI 2.8.2'\n")
 	must(t, os.Chmod(filepath.Join(a.Home, dest), 0755))
 	must(t, a.run())
@@ -208,7 +208,7 @@ func TestRemovedHomebrewTargets(t *testing.T) {
 func TestNeoDanglingViteLinks(t *testing.T) {
 	a, _, store := brewPair(t)
 	a.Standalone = map[string]string{"vite-plus": "vp"}
-	dest := vendors["vite-plus"].path
+	dest := vendors["vite-plus"].Path
 	bin := filepath.Join(a.Home, filepath.Dir(dest))
 	must(t, os.MkdirAll(bin, 0700))
 	link := "/opt/homebrew/Cellar/vp/0.0.0-test-missing/libexec/vp"

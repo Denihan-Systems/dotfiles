@@ -16,8 +16,15 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-// Commands are fixed argv lists. No downloaded configuration is executable
-// and a project cannot select the scope of a global maintenance command.
+// Updater actions are argument lists for one executable. They never go
+// through a shell. Only the local config and bundled catalog supply them.
+type Updater struct {
+	Command, Path string
+	Update, Check []string
+}
+
+type LoadUpdaters func(home, path string) ([]Updater, error)
+
 type step struct {
 	name, tool       string
 	commands, checks []string
@@ -31,15 +38,14 @@ func (s step) label() string {
 	return s.name
 }
 
-var updates = []step{
-	{name: "mise", tool: "mise", commands: []string{"self-update --yes --minimum-release-age 0s"}},
+var beforeStandalone = []step{
 	{name: "tools", tool: "mise", commands: []string{"upgrade --global --minimum-release-age 0s --no-prune"}, checks: []string{"upgrade --global --minimum-release-age 0s --no-prune --dry-run"}},
 	{name: "brew", tool: "brew", commands: []string{"update"}},
 	{name: "formulae", tool: "brew", commands: []string{"upgrade --formula --yes"}, checks: []string{"outdated --formula --verbose"}},
 	{name: "casks", tool: "brew", commands: []string{"upgrade --cask --yes"}, checks: []string{"outdated --cask --verbose"}},
 	{name: "search", tool: "brew", commands: []string{"upgrade --cask --greedy --yes driceroland/tap/search"}, checks: []string{"outdated --cask --greedy --verbose driceroland/tap/search"}},
-	{name: "vp", tool: "vp", commands: []string{"upgrade", "env setup", "env install lts", "env install bun@latest", "update --global --latest"}, checks: []string{"upgrade --check", "outdated --global --format json"}, selfUpdater: true},
-	{name: "pass-cli", tool: "pass-cli", commands: []string{"update --yes"}, selfUpdater: true},
+}
+var afterStandalone = []step{
 	{name: "laravel", tool: "laravel"},
 	{name: "skills", tool: "skills", commands: []string{"update --global --yes"}},
 	{name: "rust", tool: "rustup", commands: []string{"update"}, checks: []string{"check"}},
@@ -53,6 +59,33 @@ var caches = []step{
 	{name: "npm", tool: "npm", commands: []string{"cache verify"}},
 }
 
+// ReservedStep protects existing maintenance steps from local overrides.
+func ReservedStep(name string) bool {
+	for _, s := range slices.Concat(beforeStandalone, afterStandalone) {
+		if name == s.name || name == s.tool {
+			return true
+		}
+	}
+	return false
+}
+
+func updateSteps(updaters []Updater) []step {
+	list := slices.Clone(beforeStandalone)
+	for _, u := range updaters {
+		s := step{name: u.Command, tool: u.Command, commands: u.Update, checks: u.Check, selfUpdater: true}
+		if u.Path != "" {
+			s.tool = u.Path
+		}
+		// Refresh mise before upgrading the tools it manages.
+		if u.Command == "mise" {
+			list = slices.Insert(list, 0, s)
+		} else {
+			list = append(list, s)
+		}
+	}
+	return append(list, afterStandalone...)
+}
+
 // ReleaseUpdater handles tools distributed as verified installer downloads.
 type ReleaseUpdater func(home, name string, check, verbose bool) error
 
@@ -62,11 +95,9 @@ func PreviewPurge(home string) error {
 }
 
 // Run plans and executes an update or cache cleanup.
-func Run(home, command string, args []string, release ReleaseUpdater) error {
-	list := updates
-	if command == "cleanup" {
-		list = caches
-	}
+func Run(home, command string, args []string, release ReleaseUpdater, load LoadUpdaters) error {
+	list := caches
+	var config string
 	f := flag.NewFlagSet("dotfiles "+command, flag.ContinueOnError)
 	var dry, check, yes, verbose, apply, cleanup, noCleanup bool
 	f.BoolVar(&dry, "dry-run", false, "print the plan without running vendor commands")
@@ -74,6 +105,7 @@ func Run(home, command string, args []string, release ReleaseUpdater) error {
 	f.BoolVar(&verbose, "verbose", false, "show full command output")
 	f.BoolVar(&verbose, "v", false, "show full command output")
 	if command == "update" {
+		f.StringVar(&config, "config", "", "private TOML config for custom update steps")
 		f.BoolVar(&check, "check", false, "query supported vendor update checks without upgrading")
 		f.BoolVar(&yes, "yes", false, "accepted for compatibility (updates already run without confirmation)")
 		f.BoolVar(&yes, "y", false, "same as --yes")
@@ -82,26 +114,41 @@ func Run(home, command string, args []string, release ReleaseUpdater) error {
 	} else {
 		f.BoolVar(&apply, "apply", false, "clean caches (default is a preview)")
 	}
-	var names []string
-	for _, s := range list {
-		names = append(names, s.name)
-	}
 	f.Usage = func() {
-		fmt.Fprintf(f.Output(), "Usage: dotfiles %s [STEP ...] [flags]\nSteps: %s\n", command, strings.Join(names, ", "))
+		fmt.Fprintf(f.Output(), "Usage: dotfiles %s [STEP ...] [flags]\n", command)
 		f.PrintDefaults()
 	}
 	var options, selected []string
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if strings.HasPrefix(arg, "-") {
 			options = append(options, arg)
+			if (arg == "--config" || arg == "-config") && i+1 < len(args) {
+				i++
+				options = append(options, args[i])
+			}
 		} else {
 			selected = append(selected, arg)
 		}
 	}
-	if err := f.Parse(options); errors.Is(err, flag.ErrHelp) {
+	parseErr := f.Parse(options)
+	if parseErr != nil && !errors.Is(parseErr, flag.ErrHelp) {
+		return parseErr
+	}
+	if command == "update" {
+		updaters, err := load(home, config)
+		if err != nil {
+			return err
+		}
+		list = updateSteps(updaters)
+	}
+	var names []string
+	for _, s := range list {
+		names = append(names, s.name)
+	}
+	if errors.Is(parseErr, flag.ErrHelp) {
+		fmt.Fprintf(f.Output(), "Steps: %s\n", strings.Join(names, ", "))
 		return nil
-	} else if err != nil {
-		return err
 	}
 	if f.NArg() != 0 || slices.Contains(options, "--") {
 		return errors.New("unexpected maintenance arguments")
@@ -129,7 +176,7 @@ func Run(home, command string, args []string, release ReleaseUpdater) error {
 		}
 		path, err := exec.LookPath(s.tool)
 		if err == nil && s.selfUpdater {
-			if err = checkSelfUpdater(path); err != nil {
+			if err = s.checkSelfUpdater(home, path); err != nil {
 				if len(selected) > 0 {
 					return err
 				}
@@ -265,9 +312,34 @@ func (s step) run(home string, check, verbose bool, release ReleaseUpdater) erro
 	return nil
 }
 
+// CheckStandalone verifies a managed executable is inside the user's home
+// and independent of any Homebrew installation.
+func CheckStandalone(home, path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	base, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(base, real)
+	if err != nil || !filepath.IsLocal(rel) || strings.Contains(real, "/Cellar/") || strings.Contains(real, "/Caskroom/") {
+		return fmt.Errorf("%s resolves outside the standalone installation. Keep Homebrew and inspect the link", path)
+	}
+	info, err := os.Stat(real)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		return fmt.Errorf("expected an executable at %s", path)
+	}
+	return nil
+}
+
 // A self-updater should never overwrite the copy managed by Homebrew.
 // Homebrew itself remains free to upgrade that copy.
-func checkSelfUpdater(path string) error {
+func (s step) checkSelfUpdater(home, path string) error {
+	if filepath.IsAbs(s.tool) {
+		return CheckStandalone(home, path)
+	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -288,7 +360,7 @@ func vendorCommand(home, tool, args string) *exec.Cmd {
 func (s step) vendor(home, args string, verbose bool) error {
 	cmd := vendorCommand(home, s.tool, args)
 	if s.selfUpdater {
-		if err := checkSelfUpdater(cmd.Path); err != nil {
+		if err := s.checkSelfUpdater(home, cmd.Path); err != nil {
 			return err
 		}
 	}

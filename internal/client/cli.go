@@ -18,7 +18,7 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.5.8"
+const version = "2.6.0"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
 const help = `Dotfiles  ·  Encrypted configuration sync
@@ -42,7 +42,7 @@ Sync and recovery
 
 Software
   packages             List, add, remove or install selected Homebrew packages
-  standalone           Check standalone tools or review repairs with --apply
+  standalone           List --catalog, check standalone tools or repair with --apply
   update [STEP ...]    Run updates and clean caches without prompting (-n to preview)
   cleanup              Preview cache cleanup (--apply to run)
   purge                Preview project artifacts with Mole
@@ -95,7 +95,7 @@ func Run(args []string) error {
 	}
 	switch command {
 	case "update", "cleanup":
-		return maintenance.Run(home, command, args, vendorRelease)
+		return maintenance.Run(home, command, args, vendorRelease, loadUpdaters)
 	case "purge":
 		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 			terminal.Say("dotfiles purge · preview project artifacts with mo purge --dry-run")
@@ -111,7 +111,7 @@ func Run(args []string) error {
 	path := flags.String("config", filepath.Join(home, ".config/dotfiles/config.toml"), "private TOML config")
 	var endpoint, dir, resource, output string
 	var revision int
-	var merge, repair, check bool
+	var merge, repair, check, listCatalog bool
 	var minimum string
 	var interval time.Duration
 	var limit int
@@ -133,6 +133,7 @@ func Run(args []string) error {
 	case "history":
 		flags.IntVar(&limit, "limit", 10, "maximum revisions to print")
 	case "standalone":
+		flags.BoolVar(&listCatalog, "catalog", false, "list supported standalone tools without loading a config")
 		flags.BoolVar(&repair, "apply", false, "install and verify replacements before removing matching Homebrew packages")
 		flags.BoolVar(&opt.Yes, "yes", false, "approve the repair plan (requires --apply)")
 	case "server-key":
@@ -211,6 +212,13 @@ func Run(args []string) error {
 		opt.Restore = flags.Arg(0)
 	} else if command != "packages" && flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if listCatalog {
+		if repair || opt.Yes {
+			return errors.New("--catalog cannot be combined with --apply or --yes")
+		}
+		showCatalog()
+		return nil
 	}
 	if command == "init" {
 		return initConfig(*path, endpoint)

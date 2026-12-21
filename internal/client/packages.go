@@ -35,7 +35,7 @@ func (e Engine) packages(args []string) error {
 	}
 	reserved := func(id string) bool {
 		for _, spec := range specs {
-			if slices.Contains(spec.brew, id) {
+			if slices.Contains(spec.Brew, id) {
 				return true
 			}
 		}

@@ -164,7 +164,7 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 	reserved := packagesSet{}
 	rewrite := false
 	for label, spec := range specs {
-		for _, id := range spec.brew {
+		for _, id := range spec.Brew {
 			reserved[id] = true
 			if target[id] {
 				e.Say("  ↑ Stop sharing Homebrew %s · managed by standalone %s", id, label)

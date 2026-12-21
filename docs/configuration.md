@@ -58,7 +58,7 @@ A single setting appears in a plan as `.config/editor/preferences.conf#theme`. Q
 | `[signing]` | Enable SSH signatures for snapshots and define the verification key. |
 | `[settings]` | Map file paths to individual keys. |
 | `[standalone]` | Map tool labels to executable names for availability checks or [managed installations](software.md#standalone-tools). |
-| `[installers.NAME]` | Define an optional [local installer](software.md#custom-installers) for a standalone tool. |
+| `[installers.NAME]` | Define [local installation, update and check commands](software.md#custom-installers) for a standalone tool. |
 
 Discovery learns existing filenames silently, then reports new candidates on later runs. It skips common caches, generated files, hidden entries, and sensitive paths. It reads names only and never adds a file to your selection. Previews leave suggestions pending.
 
@@ -88,7 +88,7 @@ dotfiles sync --sync-config
 Check whether the preview proposes sharing or adopting rules. Approval saves `sync_config = true` locally. Future full syncs include the rules in an encrypted entry named `#tracking`. Push, pull, restore, and the daemon skip rule changes.
 
 - **Shared** fields are `files`, `review`, `settings`, `discover`, and `standalone`.
-- **Local** fields include the endpoint, secret key, signing and release keys, `manual_packages`, and custom installer definitions. Local Homebrew choices stay on each device.
+- **Local** fields include the endpoint, secret key, signing and release keys, `manual_packages`, and custom installers and update commands. Local Homebrew choices stay on each device.
 
 Adopting changes can reformat TOML and remove comments. If rules conflict, export the shared selection to a new file in a private directory. Compare it with the local fields, reconcile the choices, then preview again.
 

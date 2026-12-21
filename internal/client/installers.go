@@ -32,7 +32,6 @@ func runVendor(home, exe string, args []string, script []byte, vars []string) er
 	return nil
 }
 
-const viteScriptSHA = "f201b225fbbecca99e351d92b75f1c1c42d94783c86f7616dcee576fcd6b7dc1"
 const passBase = "https://proton.me/download/pass-cli/"
 
 func passAsset(b []byte, platform, arch string) (string, string, error) {
@@ -97,19 +96,23 @@ func (e Engine) installStandalone(m migration) error {
 		return err
 	}
 	defer root.Close()
-	if err = root.MkdirAll(filepath.Dir(m.spec.path), 0700); err != nil {
+	if err = root.MkdirAll(filepath.Dir(m.spec.Path), 0700); err != nil {
 		return err
 	}
 	if err = independentDir(e.Home, dir); err != nil {
 		return err
 	}
-	switch m.label {
-	case "vite-plus":
-		data, err := fetchVerified("https://vite.plus", viteScriptSHA, 1<<20, "Vite+ installer")
+	if m.spec.Script != "" {
+		data, err := fetchVerified(m.spec.URL, m.spec.SHA256, 1<<20, m.label+" installer")
 		if err != nil {
 			return err
 		}
-		return runVendor(e.Home, "/bin/bash", nil, data, []string{"VP_NODE_MANAGER=yes"})
+		// Include the destination last so installers can detect PATH coverage
+		// without rewriting shell profiles or shadowing system utilities.
+		vars := append([]string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin:" + dir}, m.spec.Env...)
+		return runVendor(e.Home, "/bin/"+m.spec.Script, nil, data, vars)
+	}
+	switch m.label {
 	case "mise", "laravel":
 		repo, name := "laravel/cli-releases", "laravel-cli-installer.sh"
 		vars := []string{"LARAVEL_CLI_NO_MODIFY_PATH=1"}
@@ -127,7 +130,7 @@ func (e Engine) installStandalone(m migration) error {
 		}
 		return runVendor(e.Home, "/bin/sh", nil, data, vars)
 	default:
-		x := e.Installers[m.label]
+		x := m.spec.Installer
 		if m.label == "proton-pass-cli" {
 			platform := map[string]string{"darwin": "macos", "linux": "linux"}[runtime.GOOS]
 			arch := map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[runtime.GOARCH]
@@ -140,7 +143,7 @@ func (e Engine) installStandalone(m migration) error {
 				return err
 			}
 		}
-		data, err := fetchVerified(x.URL, x.SHA256, 256<<20, m.spec.command)
+		data, err := fetchVerified(x.URL, x.SHA256, 256<<20, m.spec.Command)
 		if err != nil {
 			return err
 		}

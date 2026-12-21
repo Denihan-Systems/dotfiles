@@ -1,0 +1,46 @@
+# Standalone selections use the label. Updates use the executable name.
+# Pinned scripts run with a minimal environment. Review changes before repinning.
+
+[[tool]]
+label = "mise"
+command = "mise"
+brew = ["formula mise"]
+update = ["self-update --yes --minimum-release-age 0s"]
+
+[[tool]]
+label = "vite-plus"
+command = "vp"
+path = ".local/share/vite-plus/bin/vp"
+version_prefix = "vp v"
+brew = ["formula voidzero-dev/vite-plus/vp", "formula voidzero-dev/vite-plus/vite-plus", "formula voidzero-dev/vite-plus/vite-plus-cli", "formula vite-plus"]
+url = "https://vite.plus"
+sha256 = "f201b225fbbecca99e351d92b75f1c1c42d94783c86f7616dcee576fcd6b7dc1"
+script = "bash"
+env = ["VP_NODE_MANAGER=yes"]
+update = ["upgrade", "env setup", "env install lts", "env install bun@latest", "update --global --latest"]
+check = ["upgrade --check", "outdated --global --format json"]
+
+[[tool]]
+label = "proton-pass-cli"
+command = "pass-cli"
+version_prefix = "Proton Pass CLI "
+brew = ["formula protonpass/tap/pass-cli", "formula pass-cli", "formula proton-pass-cli"]
+update = ["update --yes"]
+
+[[tool]]
+label = "codex"
+command = "codex"
+version_prefix = "codex-cli "
+brew = ["cask codex"]
+url = "https://chatgpt.com/codex/install.sh"
+sha256 = "a1b306ce2341477eb7d1394055936020e2e1e2889ef02381b2265b57b37b991d"
+script = "sh"
+env = ["CODEX_NON_INTERACTIVE=1"]
+update = ["update"]
+
+[[tool]]
+label = "laravel"
+command = "laravel"
+path = ".laravel/bin/laravel"
+version_prefix = "Laravel CLI "
+brew = ["formula laravel/tap/laravel", "formula laravel/tap/laravel-cli", "formula laravel-cli", "formula laravel"]

@@ -48,15 +48,17 @@ Push, pull, restore, and the daemon never run package commands or vendor install
 
 ## Standalone tools
 
-A `[standalone]` entry maps a label to a command. Most labels only check whether a command is available on `PATH`. The built-in labels below also enable installation and migration from Homebrew. Add only the tools you want Dotfiles to manage this way.
+A `[standalone]` entry maps a label to a command. Most labels only check whether a command is available on `PATH`. Run `dotfiles standalone --catalog` to list the bundled tools, destinations and update steps without a config or network connection. Selecting a catalog entry enables installation and migration from Homebrew. Add only the tools you want Dotfiles to manage this way.
 
 ```toml
 [standalone]
+codex = "codex"
 mise = "mise"
 ```
 
 | Built-in entry | Destination |
 | --- | --- |
+| `codex = "codex"` | `~/.local/bin/codex` |
 | `mise = "mise"` | `~/.local/bin/mise` |
 | `laravel = "laravel"` | `~/.laravel/bin/laravel` |
 | `proton-pass-cli = "pass-cli"` | `~/.local/bin/pass-cli` |
@@ -68,28 +70,50 @@ Run `dotfiles standalone` to inspect the plan without contacting the sync server
 
 To leave a tool under Homebrew management, omit its standalone entry. To manage installation yourself, leave it out of both lists. The separate `update` command still looks for supported tools on `PATH`.
 
+### Codex CLI
+
+Add `codex = "codex"` to your existing `[standalone]` table for automatic installation. Dotfiles verifies the SHA-256 of the [OpenAI installer](https://chatgpt.com/codex/install.sh) before running it with `CODEX_NON_INTERACTIVE=1`. A changed installer stops setup until the pin is reviewed. Dotfiles checks for `codex-cli` in the version output before removing the [Homebrew CLI cask](https://formulae.brew.sh/cask/codex). The desktop app is separate.
+
+If you already installed the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), no config change is needed for updates. Put `~/.local/bin` first on `PATH`. Run `dotfiles update codex -n` to preview or `dotfiles update codex --no-cleanup` to run just `codex update`. Codex manages its own downloads during updates and may restart its background server, interrupting active work. The CLI has no read-only update check, so `--check` skips it.
+
 ### Custom installers
 
-For a custom label, you can supply a direct HTTPS download of one executable. Replace the example URL and checksum with the correct binary and publisher's SHA-256 for this platform. Merge the label into your existing `[standalone]` table.
+You can add a tool in your private config without rebuilding Dotfiles. Pick an unused label and executable name. For a tool you already have on `PATH`, use just the following fields. Merge the selection into your existing `[standalone]` table.
 
 ```toml
 [standalone]
-example = "example"
+example = "demo"
 
 [installers.example]
-command = "example"
-url = "https://example.org/releases/example-linux-amd64"
-sha256 = "REPLACE_WITH_64_LOWERCASE_HEX_DIGITS"
-brew = ["formula owner/tap/example"]
+command = "demo"
+update = ["self-update --yes"]
+check = ["self-update --check"]
 ```
 
-The executable must print its version to standard output with `--version`. The installer writes to `~/.local/bin/<command>`. Archives, shell commands, and URLs containing credentials, queries, or fragments are unsupported. The optional `brew` list authorizes removal of the exact named packages after verification.
+Run `dotfiles update demo -n` to preview. A full update includes the step while the label is selected. Each string is one invocation of `demo` with space-separated arguments. Dotfiles runs them in order without shell expansion or quoting. Only supply `check` for a command you have verified is read-only. Omit it to skip checks.
 
-Custom installers stay local even when you share tracking rules. Review each device's URL, digest, and removal list separately. Use the vendor's process for subsequent upgrades.
+For automatic installation, add these fields under the same `[installers.example]` table. Replace the URL and digest with values for a trusted, reviewed vendor script.
+
+```toml
+url = "https://example.org/install.sh"
+sha256 = "REPLACE_WITH_64_LOWERCASE_HEX_DIGITS"
+script = "sh"
+env = ["DEMO_NON_INTERACTIVE=1"]
+path = ".demo/bin/demo"
+version_prefix = "Demo "
+brew = ["formula owner/tap/demo"]
+```
+
+- For a **direct executable**, omit `script` and `env` and use the binary's HTTPS URL and SHA-256. Archives and URLs with credentials, queries or fragments are unsupported.
+- For a **script**, select `sh` or `bash`. The checksum covers the script. Review what it downloads and changes before trusting it to run as your user. The optional `env` list supplies literal installer flags in a minimal environment.
+- The default destination is `~/.local/bin/<command>`. An optional home-relative `path` must end in `bin/<command>`. For scripts, set this to the location the vendor writes. Dotfiles verifies that executable with `--version` and uses it for updates even if another copy is first on `PATH`. The optional `version_prefix` must match the start of standard output.
+- The optional `brew` list authorizes removal of the exact named packages after verification. Omit `update` and `check` for install-only tools.
+
+Recipes stay local when you share tracking rules. Other devices receive only the label and command and need their own recipe for custom automation. Catalog labels and built-in update names are reserved. See the [bundled catalog](../internal/client/catalog.toml) for examples. Tools with specialized release verification or setup can also have Go handlers.
 
 ## Update installed software
 
-**`dotfiles update` runs without a confirmation prompt.** It works without a sync config or a connection to your server. It runs vendor commands from your home directory and can upgrade local-only software.
+**`dotfiles update` runs without a confirmation prompt.** Built-in updates work without a sync config or a connection to your server. If a private config exists, Dotfiles validates it and includes selected local updates. Use `--config PATH` to select another private config. It runs vendor commands from your home directory and can upgrade local-only software.
 
 ```sh
 dotfiles update -n                 # Preview without running vendor commands
@@ -106,7 +130,9 @@ Specify one or more step names to narrow the run. A full run skips unavailable t
 | `brew`, `formulae`, `casks` | Homebrew metadata and installed formulae and casks |
 | `search` | Separate greedy upgrade for the Search cask |
 | `vp` | Standalone Vite+, shims, Node LTS, Bun, and global packages |
-| `pass-cli`, `laravel` | Proton Pass CLI and Laravel CLI |
+| `pass-cli`, `codex` | Proton Pass CLI and Codex CLI |
+| Custom executable names | Selected local recipes in label order |
+| `laravel` | Laravel CLI |
 | `skills`, `rust` | Global skills and Rust toolchains |
 | `container` | Apple Container on macOS. Finish the verified package installation in Installer. |
 

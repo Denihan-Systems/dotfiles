@@ -141,7 +141,7 @@ func (e Engine) offerCLI(m manifest, resume bool) error {
 	if err != nil || rerr != nil || !old.Mode().IsRegular() || !os.SameFile(old, running) {
 		return errors.New("self-update only replaces the running ~/.local/bin/dotfiles executable. Update other installations through their original installer")
 	}
-	if err = independent(e.Home, target); err != nil {
+	if err = maintenance.CheckStandalone(e.Home, target); err != nil {
 		return err
 	}
 	platform := runtime.GOOS + "-" + runtime.GOARCH

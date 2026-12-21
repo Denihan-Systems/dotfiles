@@ -5,73 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Denihan-Systems/dotfiles/internal/maintenance"
 )
-
-// Custom downloads are machine-local. Only the label and command are shared.
-// A rule cannot authorize an arbitrary shell command or an arbitrary destination.
-type Installer struct {
-	Command string   `toml:"command"`
-	URL     string   `toml:"url"`
-	SHA256  string   `toml:"sha256"`
-	Brew    []string `toml:"brew"`
-}
-
-type provider struct {
-	command, path, version string
-	brew                   []string
-}
-
-var vendors = map[string]provider{
-	"vite-plus":       {"vp", ".local/share/vite-plus/bin/vp", "vp v", []string{"formula voidzero-dev/vite-plus/vp", "formula voidzero-dev/vite-plus/vite-plus", "formula voidzero-dev/vite-plus/vite-plus-cli", "formula vite-plus"}},
-	"proton-pass-cli": {"pass-cli", ".local/bin/pass-cli", "Proton Pass CLI ", []string{"formula protonpass/tap/pass-cli", "formula pass-cli", "formula proton-pass-cli"}},
-	"laravel":         {"laravel", ".laravel/bin/laravel", "Laravel CLI ", []string{"formula laravel/tap/laravel", "formula laravel/tap/laravel-cli", "formula laravel-cli", "formula laravel"}},
-	"mise":            {"mise", ".local/bin/mise", "", []string{"formula mise"}},
-}
-var safeCommand = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]*$`).MatchString
-
-func (c Config) providers() (map[string]provider, error) {
-	result := map[string]provider{}
-	owners := map[string]string{}
-	for label, tool := range c.Standalone {
-		if !safeCommand(tool) {
-			return nil, fmt.Errorf("invalid command for %s", label)
-		}
-		spec, known := vendors[label]
-		if !known {
-			spec = provider{command: tool}
-		}
-		if x, ok := c.Installers[label]; ok {
-			u, err := url.Parse(x.URL)
-			if known || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !validKey(x.SHA256) || tool != x.Command {
-				return nil, fmt.Errorf("invalid local installer for %s. Supply a matching command, HTTPS URL and SHA-256", label)
-			}
-			spec.path = filepath.Join(".local/bin", tool)
-			spec.brew = x.Brew
-		}
-		if spec.command != tool {
-			return nil, fmt.Errorf("expected %q for %s", spec.command, label)
-		}
-		for _, id := range append(slices.Clone(spec.brew), "command "+tool) {
-			kind, name, _ := strings.Cut(id, " ")
-			if (kind != "formula" && kind != "cask" && id != "command "+tool) || !packageName(name) || owners[id] != "" {
-				return nil, fmt.Errorf("invalid or duplicate provider claim %q", id)
-			}
-			owners[id] = label
-		}
-		result[label] = spec
-	}
-	return result, nil
-}
 
 type migration struct {
 	label, path    string
@@ -84,26 +26,6 @@ type migration struct {
 
 func (m migration) needed() bool {
 	return m.install || m.untap || len(m.remove) > 0 || len(m.shims) > 0
-}
-
-func independent(home, path string) error {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	base, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		return err
-	}
-	rel, err := filepath.Rel(base, real)
-	if err != nil || !filepath.IsLocal(rel) || strings.Contains(real, "/Cellar/") || strings.Contains(real, "/Caskroom/") {
-		return fmt.Errorf("%s resolves outside the standalone installation. Keep Homebrew and inspect the link", path)
-	}
-	info, err := os.Stat(real)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
-		return fmt.Errorf("expected an executable at %s", path)
-	}
-	return nil
 }
 
 func brewTapPresent(home string) (bool, error) {
@@ -124,8 +46,8 @@ func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) 
 	var out []migration
 	for _, label := range slices.Sorted(maps.Keys(specs)) {
 		spec := specs[label]
-		active, _ := exec.LookPath(spec.command)
-		if spec.path == "" {
+		active, _ := exec.LookPath(spec.Command)
+		if spec.Path == "" {
 			if active == "" {
 				e.Say("  ! %s missing · use the vendor installer or add a local installer", label)
 			} else if real, _ := filepath.EvalSymlinks(active); strings.Contains(real, "/Cellar/") || strings.Contains(real, "/Caskroom/") {
@@ -135,20 +57,20 @@ func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) 
 			}
 			continue
 		}
-		m := migration{label: label, path: filepath.Join(e.Home, spec.path), spec: spec}
-		for _, id := range spec.brew {
+		m := migration{label: label, path: filepath.Join(e.Home, spec.Path), spec: spec}
+		for _, id := range spec.Brew {
 			if have[id] {
 				m.remove = append(m.remove, id)
 			}
 		}
 		if _, err := os.Lstat(m.path); os.IsNotExist(err) {
 			m.install = true
-		} else if err := independent(e.Home, m.path); err != nil {
+		} else if err := maintenance.CheckStandalone(e.Home, m.path); err != nil {
 			if m.legacyLink = m.brewLink(); m.legacyLink == "" {
 				return nil, fmt.Errorf("inspect %s before installing %s (unexpected link or executable): %w", m.path, label, err)
 			}
 			m.install = true
-			e.Say("  · Replace Homebrew link ~/%s", spec.path)
+			e.Say("  · Replace Homebrew link ~/%s", spec.Path)
 		}
 		if label == "vite-plus" {
 			m.shims = m.brewShims()
@@ -163,12 +85,12 @@ func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) 
 			}
 		}
 		if m.install {
-			e.Say("  ↓ Install standalone %s → ~/%s", label, spec.path)
+			e.Say("  ↓ Install standalone %s → ~/%s", label, spec.Path)
 		} else if verbose {
 			e.Say("  ✓ %s (standalone) %s", label, m.path)
 		}
 		if !m.install && active != m.path {
-			e.Say("  ! %s is shadowed or absent from PATH. Put ~/%s first and restart your shell", spec.command, filepath.Dir(spec.path))
+			e.Say("  ! %s is shadowed or absent from PATH. Put ~/%s first and restart your shell", spec.Command, filepath.Dir(spec.Path))
 		}
 		for _, id := range m.remove {
 			e.Say("  ↓ Verify standalone %s before removing Homebrew %s", label, id)
@@ -184,10 +106,10 @@ func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) 
 }
 
 func (e Engine) verifyStandalone(m migration) error {
-	if err := independent(e.Home, m.path); err != nil {
+	if err := maintenance.CheckStandalone(e.Home, m.path); err != nil {
 		return err
 	}
-	if x, ok := e.Installers[m.label]; ok {
+	if x := m.spec; x.Script == "" && x.SHA256 != "" {
 		data, err := os.ReadFile(m.path)
 		if err != nil || digest(data) != x.SHA256 {
 			return fmt.Errorf("checksum mismatch at %s", m.path)
@@ -199,7 +121,7 @@ func (e Engine) verifyStandalone(m migration) error {
 	cmd.Dir = e.Home
 	cmd.Env = vendorEnv(e.Home, m.path)
 	out, err := cmd.Output()
-	if err != nil || len(out) == 0 || !strings.HasPrefix(string(out), m.spec.version) ||
+	if err != nil || len(out) == 0 || !strings.HasPrefix(string(out), m.spec.VersionPrefix) ||
 		(m.label == "mise" && !stable.MatchString(strings.Split(strings.TrimSpace(string(out)), " ")[0])) {
 		return fmt.Errorf("cannot verify %s --version", m.path)
 	}
@@ -218,7 +140,7 @@ func (m migration) brewLink() string {
 	if os.IsNotExist(err) && m.missingBrewTarget(link) {
 		return link
 	}
-	if err != nil || filepath.Base(real) != m.spec.command {
+	if err != nil || filepath.Base(real) != m.spec.Command {
 		return ""
 	}
 	for _, id := range m.remove {
@@ -233,23 +155,23 @@ func (m migration) missingBrewTarget(link string) bool {
 	if !filepath.IsAbs(link) {
 		link = filepath.Join(filepath.Dir(m.path), link)
 	}
-	if filepath.Clean(link) != link || filepath.Base(link) != m.spec.command {
+	if filepath.Clean(link) != link || filepath.Base(link) != m.spec.Command {
 		return false
 	}
 	for _, prefix := range []string{"/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"} {
-		for _, id := range m.spec.brew {
+		for _, id := range m.spec.Brew {
 			name, ok := strings.CutPrefix(id, "formula ")
 			if !ok {
 				continue
 			}
 			token := filepath.Base(name)
-			if link == filepath.Join(prefix, "bin", m.spec.command) ||
-				link == filepath.Join(prefix, "opt", token, "bin", m.spec.command) {
+			if link == filepath.Join(prefix, "bin", m.spec.Command) ||
+				link == filepath.Join(prefix, "opt", token, "bin", m.spec.Command) {
 				return true
 			}
 			if rest, ok := strings.CutPrefix(link, filepath.Join(prefix, "Cellar", token)+"/"); ok {
 				release, exe, ok := strings.Cut(rest, "/")
-				if ok && safeCommand(release) && (exe == "bin/"+m.spec.command || exe == "libexec/"+m.spec.command) {
+				if ok && safeCommand(release) && (exe == "bin/"+m.spec.Command || exe == "libexec/"+m.spec.Command) {
 					return true
 				}
 			}
@@ -309,7 +231,7 @@ func (e Engine) refreshVite(m migration) (err error) {
 		return err
 	}
 	for name := range m.shims {
-		if err = independent(e.Home, filepath.Join(dir, name)); err != nil {
+		if err = maintenance.CheckStandalone(e.Home, filepath.Join(dir, name)); err != nil {
 			return fmt.Errorf("verify Vite+ shim %s: %w", name, err)
 		}
 	}
@@ -328,7 +250,7 @@ func (e Engine) replaceLink(m migration) error {
 		return err
 	}
 	defer os.Remove(backup)
-	old := filepath.Join(backup, m.spec.command)
+	old := filepath.Join(backup, m.spec.Command)
 	if err = os.Rename(m.path, old); err != nil {
 		return err
 	}
@@ -381,7 +303,7 @@ func (e Engine) prepareStandalone(ms []migration) error {
 
 func (e Engine) finishStandalone(ms []migration) error {
 	for _, m := range ms {
-		if err := independent(e.Home, m.path); err != nil {
+		if err := maintenance.CheckStandalone(e.Home, m.path); err != nil {
 			return fmt.Errorf("recheck %s after migration: %w", m.label, err)
 		}
 		if m.untap {

@@ -49,18 +49,39 @@ A single setting appears in a plan as `.config/editor/preferences.conf#theme`. Q
 
 Starting with Dotfiles 2.7.0, use `[json_settings]` for top-level keys in a JSON object. Upgrade participating devices before adopting these shared rules. Each selected value syncs independently, including the entire subtree if it is an object or array. Unselected values stay local. Applying changes can reformat the JSON. Comments, trailing commas and duplicate top-level keys are unsupported.
 
-For example, you can share T3 Code keybindings and a few preferences. Add the keybindings file to your existing `files` and `review` arrays, then add the table below. Keep the JSON preference files out of `files`.
+For example, select two independent preferences from an editor's JSON file.
 
 ```toml
-files = [".t3/userdata/keybindings.json"]
-review = [".t3/userdata/keybindings.json"]
-
 [json_settings]
-".t3/userdata/client-settings.json" = ["chatWidth", "fontSizeCode", "wordWrap"]
-".t3/userdata/settings.json" = ["idleCompaction"]
+".config/editor/preferences.json" = ["fontSize", "wordWrap"]
 ```
 
-Quit the app before applying incoming settings so it cannot save stale preferences over the changes. If a selected key already differs on the receiving device, choose a value explicitly, for example with `dotfiles sync --resolve 'remote:.t3/userdata/client-settings.json#chatWidth'`. Keep machine-specific profiles, device IDs, connection data and credentials out of the selection. To keep themes local, leave published theme files and the default theme and appearance keys out of the shared rules. A published theme can appear alongside a locally imported copy.
+### T3 Code overrides
+
+Starting with Dotfiles 2.9.0, use the built-in T3 Code selection to share portable changes without publishing defaults. Upgrade participating devices before adopting the shared rules. Quit T3 Code before applying incoming changes so it cannot save stale values over them.
+
+On the first device, preview the switch and review the changes. The second command asks for confirmation. Both are full file syncs, so check unrelated changes too.
+
+```sh
+dotfiles sync --t3-code --manual-packages -n
+dotfiles sync --t3-code --manual-packages
+```
+
+Approval saves `t3_code = true` in your private config. The switch replaces previous selections for the two preference files and the whole keybindings file. It retires verified legacy defaults and bookkeeping entries from the next snapshot. It preserves local files and older revisions. Unseen changes or unsupported selections stop migration. Never combine this with `--drop-untracked`. With [shared rules](#share-tracking-rules), preview and run ordinary `dotfiles sync` on the other devices. Otherwise use the switch on each one. Restart any daemon after changing rules.
+
+**What travels**
+
+- Dotfiles compares the two JSON preference files in `~/.t3/userdata` with [reviewed T3 Code 0.1.17 defaults](../internal/client/t3_defaults.go). A saved default contributes no entry, even if you chose it explicitly. A change to a supported preference becomes a separate override on the next sync. Unknown settings stay local. Recheck the defaults when T3 changes them. Dotfiles does not query the running app.
+- Portable choices include appearance, editor, chat, voice, browser, automatic pull, thread behavior and source control preferences. For built-in Codex and Claude Agent instances only their enabled switches travel. Disabled agent MCP servers travel together as names. They only affect matching names. Connections, credentials, profiles, usage consent, microphones, paths, window placement, project overrides and onboarding records stay local.
+- The optional top-level `t3_automation = true` also selects automatic provider updates, default runtime permissions and worktree cleanup on merge or deletion. Review the effects on every environment before opting in. Other cleanup settings stay local.
+- Keyboard changes are one ordered patch against the built-in shortcuts. This preserves explicit unassignments. Different edits to that patch on two devices require a choice. The patch must match the CLI's shortcut baseline.
+- To share a custom theme separately, [export it from T3 Code](https://t3.codes/docs/appearance) and put it in `~/.t3/userdata/themes/`. Add its exact path relative to home to both `files` and `review`. Check for an existing imported copy first. Dotfiles leaves browser storage and the active theme alone.
+
+**Resets and recovery**
+
+Resetting an override withdraws it on the next full sync. The other device reverts only if it still has the previously synced value. A competing edit causes a conflict. For example, use `dotfiles sync --resolve 'remote:.t3/userdata/client-settings.json#chatWidth'` to accept the shared choice. A missing server key can mean a reset because T3 omits defaults. A missing previously synced file or missing customized client field stops the sync. Inspect it and use `dotfiles restore latest -n` to preview recovery.
+
+The daemon requires foreground review for new overrides, resets, server preferences and shortcut edits. It can publish edits to existing client overrides under the usual review rules.
 
 ## Config reference
 
@@ -72,6 +93,8 @@ Quit the app before applying incoming settings so it cannot save stale preferenc
 | `review` | Tracked paths that require a foreground sync before publication. For a selected setting, use its file path here. |
 | `discover` | Suggest newly seen filenames under `~/.config`. Enabled by `init`. |
 | `sync_config` | Share tracking rules during a full sync. Off by default. |
+| `t3_code` | Share [portable T3 Code overrides](#t3-code-overrides). Off by default. |
+| `t3_automation` | Include provider updates, runtime mode and two worktree cleanup switches. Requires `t3_code`. Off by default. |
 | `manual_packages` | Skip automatic Homebrew changes and standalone migrations on this device. Off by default. |
 | `release_endpoint` | Optional local [CLI release origin](releases.md#use-an-organization-release-server). Defaults to `endpoint`. |
 | `release_public_key` | Optional Ed25519 public key used to [verify CLI updates](releases.md#update-the-cli). |
@@ -108,7 +131,7 @@ dotfiles sync --sync-config
 
 Check whether the preview proposes sharing or adopting rules. Approval saves `sync_config = true` locally. Future full syncs include the rules in an encrypted entry named `#tracking`. Push, pull, restore, and the daemon skip rule changes.
 
-- **Shared** fields are `files`, `review`, `settings`, `json_settings`, `discover`, and `standalone`.
+- **Shared** fields are `files`, `review`, `settings`, `json_settings`, `t3_code`, `t3_automation`, `discover`, and `standalone`.
 - **Local** fields include the store and release endpoints, secret key, signing and release keys, `manual_packages`, and custom installers and update commands. Local Homebrew choices stay on each device.
 
 Adopting changes can reformat TOML and remove comments. If rules conflict, export the shared selection to a new file in a private directory. Compare it with the local fields, reconcile the choices, then preview again.

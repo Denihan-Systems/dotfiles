@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ type Signing struct {
 	PublicKey string `toml:"public_key"`
 }
 type Config struct {
+	T3Code           bool                 `toml:"t3_code,omitempty"`
+	T3Automation     bool                 `toml:"t3_automation,omitempty"`
 	ReleaseEndpoint  string               `toml:"release_endpoint,omitempty"`
 	ReleasePublicKey string               `toml:"release_public_key"`
 	Installers       map[string]Installer `toml:"installers"`
@@ -82,6 +85,14 @@ func (c Config) validate() error {
 		return errors.New("set release_public_key to the maintainer’s Ed25519 SSH public key without comment")
 	}
 	paths := map[string]bool{}
+	if c.T3Automation && !c.T3Code {
+		return errors.New("t3_automation requires t3_code")
+	}
+	if c.T3Code {
+		for _, path := range t3Paths {
+			paths[path] = true
+		}
+	}
 	for _, p := range c.Files {
 		if !validPath(p) || paths[strings.ToLower(p)] {
 			return fmt.Errorf("unsafe or duplicate file %q", p)
@@ -117,6 +128,9 @@ func (c Config) validate() error {
 	return err
 }
 func (c Config) settingKeys(path string) []string {
+	if c.t3Path(path) {
+		return slices.Sorted(maps.Keys(c.t3Defaults(path)))
+	}
 	if keys := c.JSONSettings[path]; keys != nil {
 		return keys
 	}

@@ -18,7 +18,7 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.8.1"
+const version = "2.9.0"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
 const help = `Dotfiles  ·  Encrypted configuration sync
@@ -150,6 +150,7 @@ func Run(args []string) error {
 			flags.BoolVar(&opt.ShareConfig, "sync-config", false, "enable sharing tracking rules on this device")
 		}
 		if command == "sync" {
+			flags.BoolVar(&opt.EnableT3, "t3-code", false, "switch to portable T3 Code overrides and retire verified legacy defaults")
 			flags.BoolVar(&opt.Drop, "drop-untracked", false, "remove previously synced, now untracked entries from the next snapshot only")
 			opt.Resolve = map[string]string{}
 			flags.Func("resolve", "local:PATH or remote:PATH (repeat for each conflict)", func(v string) error {

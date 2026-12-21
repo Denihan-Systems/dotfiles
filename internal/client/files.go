@@ -61,6 +61,9 @@ func readFile(root *os.Root, p string) (file, error) {
 // Project selected keys into independent resources. Reject ambiguous
 // input so unrelated settings never get copied into a snapshot.
 func (c Config) project(p string, f file) (map[string]string, error) {
+	if c.t3Path(p) {
+		return c.projectT3(p, f)
+	}
 	keys := c.settingKeys(p)
 	values := map[string]string{}
 	if !f.Exists {
@@ -95,6 +98,9 @@ func (c Config) project(p string, f file) (map[string]string, error) {
 	return values, nil
 }
 func (c Config) render(p string, old file, values map[string]string) (string, error) {
+	if c.t3Path(p) {
+		return c.renderT3(p, old, values)
+	}
 	keys := c.settingKeys(p)
 	if c.JSONSettings[p] != nil {
 		return renderJSON(p, old, keys, values)

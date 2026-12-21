@@ -19,6 +19,8 @@ import (
 const rulesID = "#tracking"
 
 type trackingRules struct {
+	T3Code        bool `json:",omitempty"`
+	T3Automation  bool `json:",omitempty"`
 	Files, Review []string
 	Settings      map[string][]string
 	Discover      bool
@@ -27,7 +29,11 @@ type trackingRules struct {
 }
 
 func (c Config) rules() trackingRules {
-	return trackingRules{c.Files, c.Review, c.Settings, c.Discover, c.Standalone, c.JSONSettings}
+	return trackingRules{
+		Files: c.Files, Review: c.Review, Settings: c.Settings, Discover: c.Discover,
+		Standalone: c.Standalone, JSONSettings: c.JSONSettings,
+		T3Code: c.T3Code, T3Automation: c.T3Automation,
+	}
 }
 
 type rulesPlan struct {
@@ -75,6 +81,7 @@ func (e *Engine) planRules(head Revision, s State) (rulesPlan, error) {
 		}
 		e.Files, e.Review, e.Settings, e.Discover, e.Standalone = r.Files, r.Review, r.Settings, r.Discover, r.Standalone
 		e.JSONSettings = r.JSONSettings
+		e.T3Code, e.T3Automation = r.T3Code, r.T3Automation
 		if err := e.validate(); err != nil {
 			return p, err
 		}
@@ -94,29 +101,35 @@ func (e *Engine) planRules(head Revision, s State) (rulesPlan, error) {
 	}
 	return p, nil
 }
+
+// Validate the private file before publication, including in previews.
+func (e Engine) encodeRules() ([]byte, error) {
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(e.Config); err != nil {
+		return nil, err
+	}
+	data := buf.Bytes()
+	// Simply enabling sharing can keep the existing comments and layout.
+	if !e.original.SyncConfig && reflect.DeepEqual(e.original.rules(), e.rules()) {
+		raw, err := os.ReadFile(e.Path)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Contains(bytes.ToLower(raw), []byte("sync_config")) {
+			data = append([]byte("sync_config = true\n"), raw...)
+		}
+	}
+	var check Config
+	if _, err := toml.Decode(string(data), &check); err != nil || !reflect.DeepEqual(check, e.Config) {
+		return nil, errors.New("cannot safely round-trip the private TOML")
+	}
+	return data, nil
+}
 func (e *Engine) applyRules(p rulesPlan, s *State) error {
 	if p.apply {
-		if err := e.checkConfig(); err != nil {
+		data, err := e.encodeRules()
+		if err != nil {
 			return err
-		}
-		var buf bytes.Buffer
-		if err := toml.NewEncoder(&buf).Encode(e.Config); err != nil {
-			return err
-		}
-		data := buf.Bytes()
-		// Simply enabling sharing can keep the existing comments and layout.
-		if !e.original.SyncConfig && reflect.DeepEqual(e.original.rules(), e.rules()) {
-			raw, err := os.ReadFile(e.Path)
-			if err != nil {
-				return err
-			}
-			if !bytes.Contains(bytes.ToLower(raw), []byte("sync_config")) {
-				data = append([]byte("sync_config = true\n"), raw...)
-			}
-		}
-		var check Config
-		if _, err := toml.Decode(string(data), &check); err != nil || !reflect.DeepEqual(check, e.Config) {
-			return errors.New("cannot safely round-trip the private TOML")
 		}
 		if err := e.checkConfig(); err != nil {
 			return err
@@ -186,6 +199,12 @@ func (e Engine) describe(arrow, id, before, after string, exists bool) {
 }
 
 func (e Engine) describeRules(a, b trackingRules) {
+	if a.T3Code != b.T3Code {
+		e.Say("    Sync T3 Code overrides: %t", b.T3Code)
+	}
+	if a.T3Automation != b.T3Automation {
+		e.Say("    Sync T3 Code updates, permissions and cleanup: %t", b.T3Automation)
+	}
 	for _, p := range a.Files {
 		if !slices.Contains(b.Files, p) {
 			e.Say("    Stop tracking ~/%s", p)

@@ -27,6 +27,7 @@ type State struct {
 	Rules                        string     `json:",omitempty"`
 }
 type Options struct {
+	EnableT3                                    bool
 	Dry, Yes, Push, Pull, Daemon, Verbose, Drop bool
 	Manual, ShareConfig, SkipUpdate             bool
 	Resolve                                     map[string]string
@@ -112,9 +113,14 @@ func (e Engine) run() error {
 	if err = e.verifyHistory(head, hash, s); err != nil {
 		return err
 	}
-	rules, err := e.planRules(head, s)
+	rules, err := e.prepareRules(head, s)
 	if err != nil {
 		return err
+	}
+	if rules.apply {
+		if _, err := e.encodeRules(); err != nil {
+			return err
+		}
 	}
 	p, err := e.plan(root, head, s)
 	if err != nil {
@@ -145,6 +151,14 @@ func (e Engine) run() error {
 	}
 	if (outgoing+incoming+len(bp.actions)+len(bp.migrations) > 0 || rules.apply) && !e.Yes && !e.Confirm() {
 		return errors.New("cancelled. No changes made")
+	}
+	if head.Number == 0 && outgoing == 0 && e.T3Code {
+		// An entirely default T3 installation has no payload to initialize.
+		if err := e.applyRules(rules, &s); err != nil {
+			return err
+		}
+		e.Say("  No overrides to publish")
+		return nil
 	}
 	if head.Number == 0 && outgoing == 0 {
 		return errors.New("empty store. Run dotfiles push on the device with the files you want to share")
@@ -234,7 +248,11 @@ func (e Engine) run() error {
 		}
 		for _, id := range e.ids(path) {
 			if _, ok := p.baseline[id]; ok {
-				s.Base[id] = head.resourceDigest(id)
+				if _, exists := head.Files[id]; exists {
+					s.Base[id] = head.resourceDigest(id)
+				} else {
+					delete(s.Base, id)
+				}
 			}
 		}
 		if _, ok := p.write[path]; ok {
@@ -330,6 +348,7 @@ func (e Engine) ids(path string) []string {
 }
 
 type plan struct {
+	legacyShortcuts          string
 	local                    map[string]file
 	executable               map[string]bool
 	write, publish, baseline map[string]string
@@ -364,6 +383,9 @@ func direction(base string, l string, hasL bool, r string, hasR bool) string {
 func (e Engine) paths() []string {
 	paths := append(slices.Clone(e.Files), slices.Collect(maps.Keys(e.Settings))...)
 	paths = append(paths, slices.Collect(maps.Keys(e.JSONSettings))...)
+	if e.T3Code {
+		paths = append(paths, t3Paths...)
+	}
 	slices.Sort(paths)
 	return paths
 }
@@ -403,7 +425,7 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 		write: map[string]string{}, publish: map[string]string{}, baseline: map[string]string{},
 	}
 	if e.Drop {
-		if e.Daemon || e.Pull || e.Push || e.Restore != "" || s.Received == 0 || len(e.Files)+len(e.Settings)+len(e.JSONSettings) == 0 {
+		if e.Daemon || e.Pull || e.Push || e.Restore != "" || s.Received == 0 || len(e.paths()) == 0 {
 			return p, errors.New("drop requires a paired foreground sync with a nonempty selection")
 		}
 		for _, id := range slices.Sorted(maps.Keys(head.Files)) {
@@ -419,6 +441,11 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 			}
 			e.Say("  − Untrack ~/%s · keep local file and earlier history", id)
 			p.drop = append(p.drop, id)
+		}
+	}
+	if e.EnableT3 {
+		if err := e.retireT3Defaults(&p, &head, s); err != nil {
+			return p, err
 		}
 	}
 	target := head
@@ -444,7 +471,11 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 		if err != nil {
 			return p, err
 		}
+		if path == t3Keys && p.legacyShortcuts != "" && values[t3KeyDelta] != p.legacyShortcuts {
+			return p, errors.New("legacy shortcuts changed. Reconcile the original keybindings file before migration")
+		}
 		edits := map[string]string{}
+		defaults := e.t3Defaults(path)
 		for _, id := range e.ids(path) {
 			l, hasL := values[id]
 			r, hasR := head.Files[id]
@@ -453,17 +484,28 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 			}
 			localX, remoteX := id == path && f.executable(), head.executable(id)
 			d := direction(s.Base[id], resourceValue(l, localX), hasL, resourceValue(r, remoteX), hasR)
+			if defaults != nil {
+				key := strings.TrimPrefix(id, path+"#")
+				d, err = e.compareT3(path, key, defaults[key], f, s.Base[id], l, r, hasR)
+				if err != nil {
+					return p, err
+				}
+			}
 			if e.Restore != "" {
-				if d == "missing" {
+				if d == "missing" || (defaults != nil && !f.Exists) {
 					d = "incoming"
 				}
-				if d == "equal" || d == "incoming" {
-					if v, ok := target.Files[id]; ok {
+				if d == "equal" || d == "incoming" || (defaults != nil && d == "absent") {
+					v, ok := target.Files[id]
+					if defaults != nil && v == defaults[strings.TrimPrefix(id, path+"#")] {
+						v = ""
+					}
+					if ok || defaults != nil {
 						if err = validateText(id, v); err != nil {
 							return p, err
 						}
 						remoteX = target.executable(id)
-						if !hasL || v != l || localX != remoteX {
+						if (!hasL && defaults == nil) || v != l || localX != remoteX {
 							d = "incoming"
 							r = v
 						} else {
@@ -492,7 +534,10 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					d = "incoming"
 				}
 			}
-			if e.Daemon && d == "outgoing" && (localX != remoteX || s.Base[id] == "" ||
+			// Automatic publication never removes an override, changes execution
+			// policy, or replaces keyboard customizations without review.
+			reviewT3 := defaults != nil && (l == "" || path == t3Keys || path == t3Server)
+			if e.Daemon && d == "outgoing" && (reviewT3 || localX != remoteX || s.Base[id] == "" ||
 				slices.Contains(e.Review, path) || strings.Contains(l, "tool_permissions") || strings.Contains(r, "tool_permissions")) {
 				d = "review"
 			}
@@ -503,6 +548,10 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					e.Say("  ✓ Unchanged ~/%s", id)
 				}
 			case "absent":
+				if defaults != nil {
+					p.baseline[id] = ""
+					continue
+				}
 				e.Say("  · Absent ~/%s", id)
 			case "incoming":
 				if e.Push {
@@ -510,7 +559,11 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 					e.Say("  · Pending download ~/%s", id)
 					continue
 				}
-				e.describeResource("↓", id, l, r, hasL, localX, remoteX)
+				if defaults != nil && r == "" {
+					e.Say("  ↓ Reset ~/%s to default", id)
+				} else {
+					e.describeResource("↓", id, l, r, hasL, localX, remoteX)
+				}
 				if id == path {
 					p.executable[path] = remoteX
 				}
@@ -520,6 +573,12 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 				if e.Pull {
 					p.pending = true
 					e.Say("  · Pending upload ~/%s", id)
+					continue
+				}
+				if defaults != nil && l == "" {
+					e.Say("  ↑ Stop sharing ~/%s (reset)", id)
+					p.drop = append(p.drop, id)
+					p.baseline[id] = ""
 					continue
 				}
 				e.describeResource("↑", id, r, l, hasR, remoteX, localX)
@@ -554,12 +613,17 @@ func (e Engine) plan(root *os.Root, head Revision, s State) (plan, error) {
 				return p, err
 			}
 			for k, v := range edits {
-				if x, ok := got[k]; !ok || x != v {
+				if x, ok := got[k]; (!ok && defaults == nil) || x != v {
 					return p, fmt.Errorf("%s: unsafe round trip", k)
 				}
 			}
 			p.write[path] = data
 		}
+	}
+	// A local override can replace a legacy default in the same revision.
+	// Never drop the replacement after publishing it.
+	if e.EnableT3 {
+		p.drop = slices.DeleteFunc(p.drop, func(id string) bool { _, ok := p.publish[id]; return ok })
 	}
 	for id := range e.Resolve {
 		if _, ok := p.publish[id]; !ok {

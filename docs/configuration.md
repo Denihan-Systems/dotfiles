@@ -47,7 +47,7 @@ A single setting appears in a plan as `.config/editor/preferences.conf#theme`. Q
 
 ### Selected JSON preferences
 
-Starting with Dotfiles 2.7.0, use `[json_settings]` for top-level keys in a JSON object. Upgrade participating devices before adopting these shared rules. Each selected value syncs independently, including the entire subtree if it is an object or array. Unselected values stay local. Applying changes can reformat the JSON. Comments, trailing commas and duplicate top-level keys are unsupported.
+Starting with Dotfiles 2.7.0, use `[json_settings]` for keys in a JSON object. Upgrade participating devices before adopting these shared rules. Each selected value syncs independently, including the entire subtree if it is an object or array. Unselected values stay local. Applying changes can reformat the JSON. Comments, trailing commas and duplicate keys at any depth are unsupported.
 
 For example, select two independent preferences from an editor's JSON file.
 
@@ -56,32 +56,39 @@ For example, select two independent preferences from an editor's JSON file.
 ".config/editor/preferences.json" = ["fontSize", "wordWrap"]
 ```
 
-### T3 Code overrides
+### Nested JSON and optional resets
 
-Starting with Dotfiles 2.9.0, use the built-in T3 Code selection to share portable changes without publishing defaults. Upgrade participating devices before adopting the shared rules. Quit T3 Code before applying incoming changes so it cannot save stale values over them.
+Upgrade all devices to 2.10.0 before sharing these rules. A leading slash selects a path through JSON objects. A key such as `editor.size` still names a literal top-level key. Use `/editor/size` for the nested value. Each segment accepts letters, digits, dots, plus signs, underscores and hyphens. Select either a parent or individual children. Arrays sync as a single value.
 
-On the first device, preview the switch and review the changes. The second command asks for confirmation. Both are full file syncs, so check unrelated changes too.
+```toml
+# Put this top-level list before any tables.
+reset_settings = [".config/editor/preferences.json#/editor/size"]
 
-```sh
-dotfiles sync --t3-code --manual-packages -n
-dotfiles sync --t3-code --manual-packages
+[json_settings]
+".config/editor/preferences.json" = ["/editor/size", "/editor/theme", "editor.size"]
 ```
 
-Approval saves `t3_code = true` in your private config. The switch replaces previous selections for the two preference files and the whole keybindings file. It retires verified legacy defaults and bookkeeping entries from the next snapshot. It preserves local files and older revisions. Unseen changes or unsupported selections stop migration. Never combine this with `--drop-untracked`. With [shared rules](#share-tracking-rules), preview and run ordinary `dotfiles sync` on the other devices. Otherwise use the switch on each one. Restart any daemon after changing rules.
+Use `reset_settings` only for keys where removing the assignment intentionally restores an application default. It accepts exact tracked IDs from either settings table. Deleting a previously synced key from an existing file then removes it from the snapshot and unchanged peers. An empty assignment and JSON `null` remain values. A competing edit requires conflict resolution. The daemon leaves resets for foreground review. Missing files still require recovery.
 
-**What travels**
+### Migrate from T3 Code tracking
 
-- Dotfiles compares the two JSON preference files in `~/.t3/userdata` with [reviewed T3 Code 0.1.17 defaults](../internal/client/t3_defaults.go). A saved default contributes no entry, even if you chose it explicitly. A change to a supported preference becomes a separate override on the next sync. Unknown settings stay local. Recheck the defaults when T3 changes them. Dotfiles does not query the running app.
-- Portable choices include appearance, editor, chat, voice, browser, automatic pull, thread behavior and source control preferences. For built-in Codex and Claude Agent instances only their enabled switches travel. Disabled agent MCP servers travel together as names. They only affect matching names. Connections, credentials, profiles, usage consent, microphones, paths, window placement, project overrides and onboarding records stay local.
-- The optional top-level `t3_automation = true` also selects automatic provider updates, default runtime permissions and worktree cleanup on merge or deletion. Review the effects on every environment before opting in. Other cleanup settings stay local.
-- Keyboard changes are one ordered patch against the built-in shortcuts. This preserves explicit unassignments. Different edits to that patch on two devices require a choice. The patch must match the CLI's shortcut baseline.
-- To share a custom theme separately, [export it from T3 Code](https://t3.codes/docs/appearance) and put it in `~/.t3/userdata/themes/`. Add its exact path relative to home to both `files` and `review`. Check for an existing imported copy first. Dotfiles leaves browser storage and the active theme alone.
+Dotfiles 2.10.0 retires the built-in T3 Code integration. Stop any older daemons. On the paired device with current shared rules, run the following commands. Repeat on each upgraded device before resuming sync.
 
-**Resets and recovery**
+```sh
+dotfiles migrate -n
+dotfiles migrate
+```
 
-Resetting an override withdraws it on the next full sync. The other device reverts only if it still has the previously synced value. A competing edit causes a conflict. For example, use `dotfiles sync --resolve 'remote:.t3/userdata/client-settings.json#chatWidth'` to accept the shared choice. A missing server key can mean a reset because T3 omits defaults. A missing previously synced file or missing customized client field stops the sync. Inspect it and use `dotfiles restore latest -n` to preview recovery.
+This removes the old flags and selections for the two preferences files and keybindings from your private config and, when enabled, shared rules. The TOML can be reformatted and comments removed. Migration leaves application files, other selections, pending edits, packages and historical revisions alone. Preview again after an interruption.
 
-The daemon requires foreground review for new overrides, resets, server preferences and shortcut edits. It can publish edits to existing client overrides under the usual review rules.
+Old clients skip shared rules during one-way sync and can interpret removed overrides as resets. **Only after every client has upgraded and migrated**, retire the inactive entries from one paired device that verified them. The CLI cannot check offline clients. A store enforcing a minimum version of 2.10.0 can block old clients.
+
+```sh
+dotfiles migrate --prune -n
+dotfiles migrate --prune
+```
+
+Pruning stops on unseen changes and leaves other untracked resources alone. Avoid `sync --drop-untracked` for this migration.
 
 ## Config reference
 
@@ -93,14 +100,13 @@ The daemon requires foreground review for new overrides, resets, server preferen
 | `review` | Tracked paths that require a foreground sync before publication. For a selected setting, use its file path here. |
 | `discover` | Suggest newly seen filenames under `~/.config`. Enabled by `init`. |
 | `sync_config` | Share tracking rules during a full sync. Off by default. |
-| `t3_code` | Share [portable T3 Code overrides](#t3-code-overrides). Off by default. |
-| `t3_automation` | Include provider updates, runtime mode and two worktree cleanup switches. Requires `t3_code`. Off by default. |
 | `manual_packages` | Skip automatic Homebrew changes and standalone migrations on this device. Off by default. |
 | `release_endpoint` | Optional local [CLI release origin](releases.md#use-an-organization-release-server). Defaults to `endpoint`. |
 | `release_public_key` | Optional Ed25519 public key used to [verify CLI updates](releases.md#update-the-cli). |
 | `[signing]` | Enable SSH signatures for snapshots and define the verification key. |
 | `[settings]` | Map flat file paths to individual keys. |
-| `[json_settings]` | Map JSON object files to selected top-level keys. |
+| `[json_settings]` | Map JSON object files to literal keys or nested paths. |
+| `reset_settings` | Propagate removal of these selected keys from existing files. Defaults to none. |
 | `[standalone]` | Map tool labels to executable names for availability checks or [managed installations](software.md#standalone-tools). |
 | `[installers.NAME]` | Define [local installation, update and check commands](software.md#custom-installers) for a standalone tool. |
 
@@ -131,7 +137,7 @@ dotfiles sync --sync-config
 
 Check whether the preview proposes sharing or adopting rules. Approval saves `sync_config = true` locally. Future full syncs include the rules in an encrypted entry named `#tracking`. Push, pull, restore, and the daemon skip rule changes.
 
-- **Shared** fields are `files`, `review`, `settings`, `json_settings`, `t3_code`, `t3_automation`, `discover`, and `standalone`.
+- **Shared** fields are `files`, `review`, `settings`, `json_settings`, `reset_settings`, `discover`, and `standalone`.
 - **Local** fields include the store and release endpoints, secret key, signing and release keys, `manual_packages`, and custom installers and update commands. Local Homebrew choices stay on each device.
 
 Adopting changes can reformat TOML and remove comments. If rules conflict, export the shared selection to a new file in a private directory. Compare it with the local fields, reconcile the choices, then preview again.
@@ -144,11 +150,11 @@ Set `sync_config = false` locally to stop sharing rules on that device. Each new
 
 ## Stop tracking a path
 
-Remove a whole file from `files` and `review`. For individual settings, remove the keys from `[settings]` or `[json_settings]`. If no keys remain for the path, remove its entry and any matching `review` item. With shared rules, make the edit on one device. The preview lists each added or removed key as `path#key`, even if it is absent locally.
+Remove a whole file from `files` and `review`. For individual settings, remove the keys from `[settings]` or `[json_settings]` and any matching IDs from `reset_settings`. If no keys remain for the path, remove its entry and any matching `review` item. With shared rules, make the edit on one device. The preview lists each added or removed key as `path#key`, even if it is absent locally.
 
 Ordinary sync preserves the last shared copy for other devices. Deleting a local file alone produces a missing-file warning.
 
-To remove entries from the **next snapshot**, use a device that has already synced and still tracks everything you want to keep. Review every line labeled `Untrack`. This option covers **all** untracked entries, including individual settings.
+To remove entries from the **next snapshot**, use a device that has already synced and still tracks everything you want to keep. Review every line labeled `Untrack`. This option covers **all** ordinary untracked entries, including individual settings. Use the separate migration command for retired T3 resources.
 
 ```sh
 dotfiles sync --drop-untracked -n

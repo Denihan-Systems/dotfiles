@@ -104,7 +104,7 @@ func TestJSONSettingsValidation(t *testing.T) {
 			t.Fatalf("accepted %s", text)
 		}
 	}
-	if _, err := c.render("p", file{}, map[string]string{"p#visible": `1,"other":true`}); err == nil {
+	if _, err := c.render("p", file{}, map[string]value{"p#visible": {`1,"other":true`, true}}); err == nil {
 		t.Fatal("invalid remote JSON accepted")
 	}
 	c.JSONSettings["p"] = []string{"apiKey"}

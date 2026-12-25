@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,8 +23,6 @@ type Signing struct {
 	PublicKey string `toml:"public_key"`
 }
 type Config struct {
-	T3Code           bool                 `toml:"t3_code,omitempty"`
-	T3Automation     bool                 `toml:"t3_automation,omitempty"`
 	ReleaseEndpoint  string               `toml:"release_endpoint,omitempty"`
 	ReleasePublicKey string               `toml:"release_public_key"`
 	Installers       map[string]Installer `toml:"installers"`
@@ -39,8 +36,9 @@ type Config struct {
 	Signing          Signing              `toml:"signing"`
 	Standalone       map[string]string    `toml:"standalone"`
 	// Only the selected keys are shared. The rest of each file stays local.
-	JSONSettings map[string][]string `toml:"json_settings,omitempty"`
-	Settings     map[string][]string `toml:"settings"`
+	ResetSettings []string            `toml:"reset_settings,omitempty"`
+	JSONSettings  map[string][]string `toml:"json_settings,omitempty"`
+	Settings      map[string][]string `toml:"settings"`
 }
 
 var validKey = protocol.ValidKey
@@ -85,34 +83,42 @@ func (c Config) validate() error {
 		return errors.New("set release_public_key to the maintainer’s Ed25519 SSH public key without comment")
 	}
 	paths := map[string]bool{}
-	if c.T3Automation && !c.T3Code {
-		return errors.New("t3_automation requires t3_code")
-	}
-	if c.T3Code {
-		for _, path := range t3Paths {
-			paths[path] = true
-		}
-	}
 	for _, p := range c.Files {
-		if !validPath(p) || paths[strings.ToLower(p)] {
+		if retiredResource(p) || !validPath(p) || paths[strings.ToLower(p)] {
 			return fmt.Errorf("unsafe or duplicate file %q", p)
 		}
 		paths[strings.ToLower(p)] = true
 	}
 	for _, selections := range []map[string][]string{c.Settings, c.JSONSettings} {
 		for p, keys := range selections {
-			if !validPath(p) || paths[strings.ToLower(p)] || len(keys) == 0 {
+			if retiredResource(p) || !validPath(p) || paths[strings.ToLower(p)] || len(keys) == 0 {
 				return fmt.Errorf("invalid settings file %q", p)
 			}
 			paths[strings.ToLower(p)] = true
 			seen := map[string]bool{}
 			for _, k := range keys {
-				if !simple(k) || seen[k] {
+				if (!simple(k) && !(c.JSONSettings[p] != nil && nestedSelector(k))) || seen[k] {
 					return fmt.Errorf("%s: invalid or duplicate setting", p)
+				}
+				if c.JSONSettings[p] != nil {
+					for other := range seen {
+						a, b := strings.TrimPrefix(k, "/"), strings.TrimPrefix(other, "/")
+						if strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+							return fmt.Errorf("%s: overlapping JSON settings", p)
+						}
+					}
 				}
 				seen[k] = true
 			}
 		}
+	}
+	resets := map[string]bool{}
+	for _, id := range c.ResetSettings {
+		path, key, ok := strings.Cut(id, "#")
+		if !ok || !slices.Contains(c.settingKeys(path), key) || resets[id] {
+			return fmt.Errorf("invalid or duplicate reset setting %q", id)
+		}
+		resets[id] = true
 	}
 	for _, p := range c.Review {
 		if !slices.Contains(c.Files, p) && c.settingKeys(p) == nil {
@@ -128,9 +134,6 @@ func (c Config) validate() error {
 	return err
 }
 func (c Config) settingKeys(path string) []string {
-	if c.t3Path(path) {
-		return slices.Sorted(maps.Keys(c.t3Defaults(path)))
-	}
 	if keys := c.JSONSettings[path]; keys != nil {
 		return keys
 	}
@@ -144,31 +147,44 @@ func loadConfig(path string) (Config, error) {
 // Allow self-update to recover from fields introduced by a newer client.
 // Still require private permissions, a valid endpoint, credentials and key.
 func readConfig(path string, allowNewFields bool) (Config, error) {
+	c, legacy, _, err := decodeConfig(path, allowNewFields)
+	if err != nil {
+		return c, err
+	}
+	if legacy && !allowNewFields {
+		return c, errors.New("legacy tracking found. Preview dotfiles migrate -n before syncing")
+	}
+	return c, c.validate()
+}
+func decodeConfig(path string, allowNewFields bool) (Config, bool, []byte, error) {
+	var disk legacyConfig
 	var c Config
 	st, e := os.Lstat(path)
 	if e != nil {
-		return c, e
+		return c, false, nil, e
 	}
 	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
-		return c, errors.New("expected a private regular config file. Run chmod 600 on the config")
+		return c, false, nil, errors.New("expected a private regular config file. Run chmod 600 on the config")
 	}
 	data, e := os.ReadFile(path)
 	if e != nil {
-		return c, e
+		return c, false, nil, e
 	}
-	meta, e := toml.Decode(string(data), &c)
+	meta, e := toml.Decode(string(data), &disk)
+	c = disk.Config
 	if e != nil {
-		return c, errors.New("cannot parse TOML config. Check quoting and duplicate keys")
+		return c, false, nil, errors.New("cannot parse TOML config. Check quoting and duplicate keys")
 	}
 	if !allowNewFields && len(meta.Undecoded()) > 0 {
-		return c, fmt.Errorf("unknown config field %q. Check spelling or run dotfiles self-update", meta.Undecoded()[0])
+		return c, false, nil, fmt.Errorf("unknown config field %q. Check spelling or run dotfiles self-update", meta.Undecoded()[0])
 	}
 	for _, p := range c.Files {
 		if filepath.Clean(path) == filepath.Join(os.Getenv("HOME"), p) {
-			return c, errors.New("cannot track the private config")
+			return c, false, nil, errors.New("cannot track the private config")
 		}
 	}
-	return c, c.validate()
+	legacy := disk.clean()
+	return disk.Config, legacy, data, nil
 }
 func initConfig(path, endpoint string) error {
 	if e := (Config{Endpoint: endpoint, Key: generateKey()}).validate(); e != nil {

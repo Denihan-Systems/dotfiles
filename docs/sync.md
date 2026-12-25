@@ -13,6 +13,7 @@ Run `dotfiles sync -n` on any [configured device](getting-started.md) to preview
 | `dotfiles sync --manual-packages` | Sync files, including the software manifest, without applying package changes or running standalone installers. |
 | `dotfiles push` | Upload local changes. Leave incoming changes pending. |
 | `dotfiles pull` | Apply incoming changes. Leave local edits pending. |
+| `dotfiles migrate -n` | Preview [retirement of legacy tracking](configuration.md#migrate-from-t3-code-tracking) separately from regular sync. |
 | `dotfiles doctor -v` | Show the config path, signing mode, revision counters, software checks, and a detailed file preview. |
 
 Use `-n` or `--dry-run` with sync, push, pull, and restore to preview. These commands can also offer a [signed CLI update](releases.md#update-the-cli). Use `--skip-update` to skip an optional update. **`--yes` approves both the update and the plan**, including package changes during a full sync. Conflicts still stop the operation.

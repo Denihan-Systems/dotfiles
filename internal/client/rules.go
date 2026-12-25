@@ -19,21 +19,25 @@ import (
 const rulesID = "#tracking"
 
 type trackingRules struct {
-	T3Code        bool `json:",omitempty"`
-	T3Automation  bool `json:",omitempty"`
 	Files, Review []string
 	Settings      map[string][]string
 	Discover      bool
 	Standalone    map[string]string
 	JSONSettings  map[string][]string `json:",omitempty"`
+	ResetSettings []string            `json:",omitempty"`
 }
 
 func (c Config) rules() trackingRules {
 	return trackingRules{
 		Files: c.Files, Review: c.Review, Settings: c.Settings, Discover: c.Discover,
 		Standalone: c.Standalone, JSONSettings: c.JSONSettings,
-		T3Code: c.T3Code, T3Automation: c.T3Automation,
+		ResetSettings: c.ResetSettings,
 	}
+}
+
+func (c *Config) setRules(r trackingRules) {
+	c.Files, c.Review, c.Settings, c.Discover, c.Standalone = r.Files, r.Review, r.Settings, r.Discover, r.Standalone
+	c.JSONSettings, c.ResetSettings = r.JSONSettings, r.ResetSettings
 }
 
 type rulesPlan struct {
@@ -43,7 +47,19 @@ type rulesPlan struct {
 
 func (e *Engine) planRules(head Revision, s State) (rulesPlan, error) {
 	var p rulesPlan
-	if (!e.SyncConfig && !e.ShareConfig) || e.Daemon || e.Restore != "" || e.Pull || e.Push {
+	if !e.SyncConfig && !e.ShareConfig {
+		return p, nil
+	}
+	if e.Daemon || e.Restore != "" || e.Pull || e.Push {
+		// A removed selection must never be mistaken for an intentional reset
+		// by a one-way command still using the previous rules.
+		if len(e.ResetSettings) > 0 {
+			local, _ := json.Marshal(e.rules())
+			if head.Files[rulesID] != string(local) || s.Rules != digest(local) {
+				return p, errors.New("reset settings require current shared rules. Review a full sync first")
+			}
+		}
+
 		return p, nil
 	}
 	local, _ := json.Marshal(e.rules())
@@ -79,9 +95,7 @@ func (e *Engine) planRules(head Revision, s State) (rulesPlan, error) {
 		if string(canonical) != remote {
 			return p, errors.New("noncanonical shared tracking rules")
 		}
-		e.Files, e.Review, e.Settings, e.Discover, e.Standalone = r.Files, r.Review, r.Settings, r.Discover, r.Standalone
-		e.JSONSettings = r.JSONSettings
-		e.T3Code, e.T3Automation = r.T3Code, r.T3Automation
+		e.setRules(r)
 		if err := e.validate(); err != nil {
 			return p, err
 		}
@@ -110,7 +124,7 @@ func (e Engine) encodeRules() ([]byte, error) {
 	}
 	data := buf.Bytes()
 	// Simply enabling sharing can keep the existing comments and layout.
-	if !e.original.SyncConfig && reflect.DeepEqual(e.original.rules(), e.rules()) {
+	if e.SyncConfig && !e.original.SyncConfig && reflect.DeepEqual(e.original.rules(), e.rules()) {
 		raw, err := os.ReadFile(e.Path)
 		if err != nil {
 			return nil, err
@@ -199,11 +213,17 @@ func (e Engine) describe(arrow, id, before, after string, exists bool) {
 }
 
 func (e Engine) describeRules(a, b trackingRules) {
-	if a.T3Code != b.T3Code {
-		e.Say("    Sync T3 Code overrides: %t", b.T3Code)
-	}
-	if a.T3Automation != b.T3Automation {
-		e.Say("    Sync T3 Code updates, permissions and cleanup: %t", b.T3Automation)
+	if !slices.Equal(a.ResetSettings, b.ResetSettings) {
+		for _, id := range a.ResetSettings {
+			if !slices.Contains(b.ResetSettings, id) {
+				e.Say("    Stop sharing resets for %s", id)
+			}
+		}
+		for _, id := range b.ResetSettings {
+			if !slices.Contains(a.ResetSettings, id) {
+				e.Say("    Share resets for %s", id)
+			}
+		}
 	}
 	for _, p := range a.Files {
 		if !slices.Contains(b.Files, p) {

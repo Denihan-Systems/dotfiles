@@ -18,7 +18,7 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.9.0"
+const version = "2.10.0"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
 const help = `Dotfiles  ·  Encrypted configuration sync
@@ -33,6 +33,7 @@ Getting started
 
 Sync and recovery
   sync                 Review and apply file and optional software changes
+  migrate              Retire legacy tracking without syncing other files
   push | pull          Publish or receive only, leaving other edits pending
   status | diff        Preview the sync plan and report conflicts
   history              List recent changes (--limit 10)
@@ -111,7 +112,7 @@ func Run(args []string) error {
 	path := flags.String("config", filepath.Join(home, ".config/dotfiles/config.toml"), "private TOML config")
 	var endpoint, dir, resource, output string
 	var revision int
-	var merge, repair, check, listCatalog bool
+	var prune, merge, repair, check, listCatalog bool
 	var minimum string
 	var interval time.Duration
 	var limit int
@@ -139,6 +140,11 @@ func Run(args []string) error {
 	case "server-key":
 	case "daemon":
 		flags.DurationVar(&interval, "interval", 30*time.Second, "time between checks (minimum 5s)")
+	case "migrate":
+		flags.BoolVar(&prune, "prune", false, "remove verified retired resources after upgrading all devices")
+		flags.BoolVar(&opt.Dry, "n", false, "preview only")
+		flags.BoolVar(&opt.Dry, "dry-run", false, "preview only")
+		flags.BoolVar(&opt.Yes, "yes", false, "approve the migration")
 	case "packages", "sync", "push", "pull", "restore", "status", "diff", "doctor":
 		flags.BoolVar(&opt.Verbose, "v", false, "show unchanged paths")
 		flags.BoolVar(&opt.Verbose, "verbose", false, "show unchanged paths")
@@ -150,7 +156,6 @@ func Run(args []string) error {
 			flags.BoolVar(&opt.ShareConfig, "sync-config", false, "enable sharing tracking rules on this device")
 		}
 		if command == "sync" {
-			flags.BoolVar(&opt.EnableT3, "t3-code", false, "switch to portable T3 Code overrides and retire verified legacy defaults")
 			flags.BoolVar(&opt.Drop, "drop-untracked", false, "remove previously synced, now untracked entries from the next snapshot only")
 			opt.Resolve = map[string]string{}
 			flags.Func("resolve", "local:PATH or remote:PATH (repeat for each conflict)", func(v string) error {
@@ -223,6 +228,9 @@ func Run(args []string) error {
 	}
 	if command == "init" {
 		return initConfig(*path, endpoint)
+	}
+	if command == "migrate" {
+		return migrate(home, *path, opt, prune, terminal.Say, confirm)
 	}
 	c, err := readConfig(*path, command == "self-update")
 	if err != nil {

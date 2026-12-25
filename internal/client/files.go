@@ -61,9 +61,6 @@ func readFile(root *os.Root, p string) (file, error) {
 // Project selected keys into independent resources. Reject ambiguous
 // input so unrelated settings never get copied into a snapshot.
 func (c Config) project(p string, f file) (map[string]string, error) {
-	if c.t3Path(p) {
-		return c.projectT3(p, f)
-	}
 	keys := c.settingKeys(p)
 	values := map[string]string{}
 	if !f.Exists {
@@ -97,20 +94,18 @@ func (c Config) project(p string, f file) (map[string]string, error) {
 	}
 	return values, nil
 }
-func (c Config) render(p string, old file, values map[string]string) (string, error) {
-	if c.t3Path(p) {
-		return c.renderT3(p, old, values)
-	}
+func (c Config) render(p string, old file, values map[string]value) (string, error) {
 	keys := c.settingKeys(p)
 	if c.JSONSettings[p] != nil {
 		return renderJSON(p, old, keys, values)
 	}
 	if len(keys) == 0 {
-		return values[p], nil
+		return values[p].text, nil
 	}
 	text := old.Text
 	for _, key := range keys {
-		v, ok := values[p+"#"+key]
+		edit, ok := values[p+"#"+key]
+		v := edit.text
 		if !ok {
 			continue
 		}
@@ -122,13 +117,18 @@ func (c Config) render(p string, old file, values map[string]string) (string, er
 		for i, line := range lines {
 			k, _, ok := strings.Cut(line, "=")
 			if ok && strings.TrimSpace(k) == key {
-				lines[i] = k + "= " + v
+				if !edit.present {
+					lines = slices.Delete(lines, i, i+1)
+				} else {
+					lines[i] = k + "= " + v
+				}
 				found = true
+				break
 			}
 		}
 		if found {
 			text = strings.Join(lines, "\n")
-		} else {
+		} else if edit.present {
 			if text != "" && !strings.HasSuffix(text, "\n") {
 				text += "\n"
 			}

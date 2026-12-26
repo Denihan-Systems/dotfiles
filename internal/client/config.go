@@ -187,22 +187,25 @@ func decodeConfig(path string, allowNewFields bool) (Config, bool, []byte, error
 	return disk.Config, legacy, data, nil
 }
 func initConfig(path, endpoint string) error {
-	if e := (Config{Endpoint: endpoint, Key: generateKey()}).validate(); e != nil {
+	c := Config{Endpoint: endpoint, Key: generateKey(), Files: bundled.Files.Initial, Review: bundled.Files.Review}
+	if e := c.validate(); e != nil {
 		return e
 	}
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return e
+	}
+	var selections strings.Builder
+	if err := toml.NewEncoder(&selections).Encode(map[string][]string{"files": c.Files, "review": c.Review}); err != nil {
+		return err
 	}
 	return atomicFile(path, []byte(fmt.Sprintf(`endpoint = %q
 key = %q
 discover = true
 # release_endpoint = "https://updates.example.org" # optional signed release origin
 # release_public_key = "ssh-ed25519 ..." # maintainer key for CLI updates
-files = [".zshrc", ".config/zed/settings.json"]
-review = [".zshrc"]
-
+%s
 [signing]
 enabled = false
 public_key = ""
-`, endpoint, generateKey())), false)
+`, endpoint, c.Key, selections.String())), false)
 }

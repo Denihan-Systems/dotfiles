@@ -285,3 +285,16 @@ printf 'downloading 75%%\r\033[32mtool (1.0) < 2.0\033[0m\n'
 	}
 	fails(t, Run([]string{"update", "-q", "-v"}), "incompatible")
 }
+
+func TestSignedPackageRejectsUnverifiedDownload(t *testing.T) {
+	home := fakeTools(t)
+	must(t, os.WriteFile(filepath.Join(home, "bin", "container"), []byte("#!/bin/sh\necho 'container CLI version 1.2.3'\n"), 0700))
+	mockDownloads(t, map[string]string{
+		"https://api.github.com/repos/apple/container/releases/latest":                                     `{"tag_name":"v1.2.4","assets":[{"name":"container-1.2.4-installer-signed.pkg","digest":"sha256:invalid"}]}`,
+		"https://github.com/apple/container/releases/download/v1.2.4/container-1.2.4-installer-signed.pkg": "unverified",
+	})
+	fails(t, Run([]string{"update", "container"}), "SHA-256")
+	if _, err := os.Stat(filepath.Join(home, "Downloads", "container-1.2.4-installer-signed.pkg")); !os.IsNotExist(err) {
+		t.Fatal("unverified package was saved")
+	}
+}

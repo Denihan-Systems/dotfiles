@@ -14,10 +14,16 @@ type mockVendor func(*http.Request) (*http.Response, error)
 
 func (f mockVendor) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func mockDownload(t *testing.T, url, body string) {
+	mockDownloads(t, map[string]string{url: body})
+}
+
+func mockDownloads(t *testing.T, responses map[string]string) {
+	t.Helper()
 	old := releaseClient
 	t.Cleanup(func() { releaseClient = old })
 	releaseClient = &http.Client{Transport: mockVendor(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != url {
+		body, ok := responses[req.URL.String()]
+		if !ok {
 			t.Fatalf("unexpected URL %s", req.URL)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
@@ -44,7 +50,7 @@ func TestViteMigration(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a.Home, "calls")); !os.IsNotExist(err) {
 		t.Fatal("removed a working package")
 	}
-	dest := vendors["vite-plus"].Path
+	dest := bundled.byLabel["vite-plus"].Path
 	put(t, a, dest, `#!/bin/sh
 echo "$@" >> "$HOME/checks"
 if [ "$1" = --version ]; then echo 'vp v1.11.0'; fi
@@ -112,15 +118,19 @@ func TestStandaloneRejectsBrewLink(t *testing.T) {
 
 func TestPassAsset(t *testing.T) {
 	hash := digest([]byte("test"))
-	url := passBase + "2.8.2/pass-cli-macos-aarch64"
+	manifest := bundled.byLabel["proton-pass-cli"].Manifest
+	url := "https://proton.me/download/pass-cli/2.8.2/pass-cli-macos-aarch64"
 	raw := fmt.Sprintf(`{"formatVersion":1,"passCliVersions":{"version":"2.8.2","urls":{"macos":{"aarch64":{"url":%q,"hash":%q}}}}}`, url, hash)
-	got, sha, err := passAsset([]byte(raw), "macos", "aarch64")
+	got, sha, err := manifest.resolve([]byte(raw), "darwin", "arm64")
 	must(t, err)
 	if got != url || sha != hash {
 		t.Fatal(got, sha)
 	}
-	for _, bad := range []string{strings.Replace(raw, "proton.me", "other.org", 1), strings.Replace(raw, hash, "", 1), "{}"} {
-		if _, _, err = passAsset([]byte(bad), "macos", "aarch64"); err == nil {
+	if _, _, err = manifest.resolve([]byte(raw), "darwin", "unknown"); err == nil {
+		t.Fatal("unsupported platform accepted")
+	}
+	for _, bad := range []string{strings.Replace(raw, "proton.me", "other.org", 1), strings.Replace(raw, hash, "", 1), strings.Replace(raw, "2.8.2", "2.8.3", 1), "{}"} {
+		if _, _, err = manifest.resolve([]byte(bad), "darwin", "arm64"); err == nil {
 			t.Fatal("invalid asset accepted")
 		}
 	}
@@ -130,7 +140,7 @@ func TestFailedReplacementKeepsBrew(t *testing.T) {
 	a, _, _ := brewPair(t)
 	a.Standalone = map[string]string{"laravel": "laravel"}
 	put(t, a, "formula", "tree-sitter-cli\nlaravel-cli\n")
-	dest := vendors["laravel"].Path
+	dest := bundled.byLabel["laravel"].Path
 	put(t, a, dest, "#!/bin/sh\necho 'other tool'\n")
 	must(t, os.Chmod(filepath.Join(a.Home, dest), 0755))
 	fails(t, a.run(), "Homebrew kept")
@@ -146,7 +156,7 @@ func TestStaleManifestConverges(t *testing.T) {
 	a.Standalone = map[string]string{"proton-pass-cli": "pass-cli"}
 	put(t, a, "formula", "tree-sitter-cli\nprotonpass/tap/pass-cli\n")
 	put(t, a, software, "Formula=['tree-sitter-cli','protonpass/tap/pass-cli']\nCask=[]\n")
-	dest := vendors["proton-pass-cli"].Path
+	dest := bundled.byLabel["proton-pass-cli"].Path
 	put(t, a, dest, "#!/bin/sh\necho 'Proton Pass CLI 2.8.2'\n")
 	must(t, os.Chmod(filepath.Join(a.Home, dest), 0755))
 	must(t, a.run())
@@ -191,12 +201,12 @@ func TestRemovedHomebrewTargets(t *testing.T) {
 		"laravel":         "/home/linuxbrew/.linuxbrew/Cellar/laravel-cli/1.0.1/bin/laravel",
 		"mise":            "/opt/homebrew/bin/mise",
 	} {
-		m := migration{spec: vendors[label]}
+		m := migration{spec: bundled.byLabel[label]}
 		if !m.missingBrewTarget(link) {
 			t.Fatal(link)
 		}
 	}
-	m := migration{spec: vendors["vite-plus"]}
+	m := migration{spec: bundled.byLabel["vite-plus"]}
 	for _, link := range []string{"/tmp/opt/homebrew/bin/vp", "/opt/homebrew/bin/vpx", "/opt/homebrew/Cellar/other/1/bin/vp", "/opt/homebrew/opt/random/bin/vp", "/usr/local/share/vp"} {
 		if m.missingBrewTarget(link) {
 			t.Fatal(link)
@@ -208,7 +218,7 @@ func TestRemovedHomebrewTargets(t *testing.T) {
 func TestNeoDanglingViteLinks(t *testing.T) {
 	a, _, store := brewPair(t)
 	a.Standalone = map[string]string{"vite-plus": "vp"}
-	dest := vendors["vite-plus"].Path
+	dest := bundled.byLabel["vite-plus"].Path
 	bin := filepath.Join(a.Home, filepath.Dir(dest))
 	must(t, os.MkdirAll(bin, 0700))
 	link := "/opt/homebrew/Cellar/vp/0.0.0-test-missing/libexec/vp"

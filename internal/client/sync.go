@@ -602,16 +602,12 @@ func verb(exists bool) string {
 	return "Create"
 }
 func generatedConfig(path string) bool {
-	dir, name := filepath.Split(path)
-	switch path {
-	case ".config/raycast/extensions", ".config/mise/locks",
-		".config/herdr-app/mods", ".config/herdr-app/icons", ".config/herdr-app/frame",
-		".config/herdr-app/data", ".config/herdr-app/telemetry", ".config/herdr-app/update-notes-media":
-		return true
+	for _, pattern := range bundled.Files.Generated {
+		if match, _ := filepath.Match(pattern, path); match {
+			return true
+		}
 	}
-	if dir == ".config/vite-plus/" && (name == "env" || strings.HasPrefix(name, "env.") || name == "vp.ps1") {
-		return true
-	}
+	name := filepath.Base(path)
 	return strings.HasSuffix(name, "-cache") || strings.HasSuffix(name, ".bak") || strings.HasSuffix(name, ".lock") || strings.HasSuffix(name, "-receipt.json") ||
 		slices.Contains([]string{"node_modules", "cache", "logs", "backups", "state", "tmp"}, name)
 }

@@ -24,24 +24,24 @@ func Status(name string, verbose bool) func() {
 }
 
 // RunCommand streams verbose output or summarizes a maintenance command.
-func RunCommand(cmd *exec.Cmd, name string, verbose bool) error {
-	return run(cmd, name, verbose, false)
+func RunCommand(cmd *exec.Cmd, name string, verbose bool, quietStages ...string) error {
+	return run(cmd, name, verbose, false, quietStages)
 }
 
 // RunCheck also keeps vendor-specific results that have no common format,
 // such as Homebrew's list of outdated packages.
 func RunCheck(cmd *exec.Cmd, name string, verbose bool) error {
-	return run(cmd, name, verbose, true)
+	return run(cmd, name, verbose, true, nil)
 }
 
-func run(cmd *exec.Cmd, name string, verbose, check bool) error {
+func run(cmd *exec.Cmd, name string, verbose, check bool, quietStages []string) error {
 	if verbose {
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}
 
 	clear := Status(name, false)
-	log := maintenanceLog{codex: name == "codex", check: check}
+	log := maintenanceLog{quietStages: quietStages, check: check}
 	// Sharing a writer makes os/exec serialize both streams. Many updaters
 	// send routine progress to stderr and useful diagnostics to stdout.
 	cmd.Stdout, cmd.Stderr = &log, &log
@@ -78,7 +78,8 @@ var (
 // Bound both individual lines and retained output, including progress bars
 // that use carriage returns or never terminate their last line.
 type maintenanceLog struct {
-	codex, check           bool
+	quietStages            []string
+	check                  bool
 	line                   []byte
 	notices, changes, tail []string
 	truncated              bool
@@ -108,7 +109,7 @@ func (l *maintenanceLog) Write(p []byte) (int, error) {
 func (l *maintenanceLog) finishLine() {
 	line := strings.TrimSpace(terminalEscape.ReplaceAllString(string(l.line), ""))
 	l.line = l.line[:0]
-	if line == "" || (l.codex && codexSuccess(line)) {
+	if line == "" || l.quietSuccess(line) {
 		return
 	}
 	notice := noticeLine.MatchString(emptyNotice.ReplaceAllString(line, ""))
@@ -139,10 +140,10 @@ func (l *maintenanceLog) keep(lines []string, line string) []string {
 	return append(lines, line)
 }
 
-// Codex includes a "failure":null field on successful installer events.
+// Some installers include a "failure":null field on successful events.
 // Filter before notice matching and before events can displace the error tail.
-func codexSuccess(line string) bool {
-	if !strings.HasPrefix(line, "{") {
+func (l *maintenanceLog) quietSuccess(line string) bool {
+	if len(l.quietStages) == 0 || !strings.HasPrefix(line, "{") {
 		return false
 	}
 	var event struct {
@@ -150,6 +151,6 @@ func codexSuccess(line string) bool {
 		Failure        json.RawMessage
 	}
 	return json.Unmarshal([]byte(line), &event) == nil &&
-		(event.Stage == "installer_fetch" || event.Stage == "installer_run") &&
+		slices.Contains(l.quietStages, event.Stage) &&
 		event.Outcome == "succeeded" && string(event.Failure) == "null"
 }

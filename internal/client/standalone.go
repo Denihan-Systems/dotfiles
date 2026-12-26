@@ -28,14 +28,14 @@ func (m migration) needed() bool {
 	return m.install || m.untap || len(m.remove) > 0 || len(m.shims) > 0
 }
 
-func brewTapPresent(home string) (bool, error) {
+func brewTapPresent(home, tap string) (bool, error) {
 	cmd := exec.Command("brew", "tap")
 	cmd.Dir = home
 	out, err := cmd.Output()
 	if err != nil {
 		return false, fmt.Errorf("brew tap: %w", err)
 	}
-	return slices.Contains(strings.Fields(string(out)), "voidzero-dev/vite-plus"), nil
+	return slices.Contains(strings.Fields(string(out)), tap), nil
 }
 
 func (e Engine) migrations(have packagesSet, verbose, focused bool) ([]migration, error) {
@@ -72,14 +72,14 @@ func (e Engine) migrations(have packagesSet, verbose, focused bool) ([]migration
 			m.install = true
 			e.Say("  · Replace Homebrew link ~/%s", spec.Path)
 		}
-		if label == "vite-plus" {
+		if len(spec.Shims) > 0 {
 			m.shims = m.brewShims()
 			if len(m.shims) > 0 {
-				e.Say("  ↓ Replace old Homebrew links with standalone Vite+ shims · %s", strings.Join(slices.Sorted(maps.Keys(m.shims)), ", "))
+				e.Say("  ↓ Replace old Homebrew links with standalone %s shims · %s", label, strings.Join(slices.Sorted(maps.Keys(m.shims)), ", "))
 			}
 		}
-		if label == "vite-plus" && have != nil {
-			m.untap, err = brewTapPresent(e.Home)
+		if spec.Untap != "" && have != nil {
+			m.untap, err = brewTapPresent(e.Home, spec.Untap)
 			if err != nil {
 				return nil, err
 			}
@@ -104,7 +104,7 @@ func (e Engine) migrations(have packagesSet, verbose, focused bool) ([]migration
 			e.Say("  ↓ Verify standalone %s before removing Homebrew %s", label, id)
 		}
 		if m.untap {
-			e.Say("  ↓ Untap voidzero-dev/vite-plus after verification")
+			e.Say("  ↓ Untap %s after verification", spec.Untap)
 		}
 		if m.needed() || verifyHelper {
 			out = append(out, m)
@@ -188,11 +188,10 @@ func (m migration) missingBrewTarget(link string) bool {
 	return false
 }
 
-// Vite+ leaves old Node and package manager links in place even with
-// --refresh. Restrict the repair to its own shim names and Homebrew vp.
+// Only repair declared shims pointing at this tool’s Homebrew executable.
 func (m migration) brewShims() map[string]string {
 	found := map[string]string{}
-	for _, name := range strings.Fields("node npm npx pnpm pnpx pn pnx yarn yarnpkg bun bunx vpx vpr") {
+	for _, name := range m.spec.Shims {
 		shim := m
 		shim.path = filepath.Join(filepath.Dir(m.path), name)
 		if link := shim.brewLink(); link != "" {
@@ -202,7 +201,7 @@ func (m migration) brewShims() map[string]string {
 	return found
 }
 
-func (e Engine) refreshVite(m migration) (err error) {
+func (e Engine) refreshShims(m migration) (err error) {
 	dir := filepath.Dir(m.path)
 	if err = independentDir(e.Home, dir); err != nil {
 		return err
@@ -219,7 +218,7 @@ func (e Engine) refreshVite(m migration) (err error) {
 		for _, name := range slices.Sorted(maps.Keys(pending)) {
 			path, saved := filepath.Join(dir, name), filepath.Join(backup, name)
 			if current, readErr := os.Readlink(path); readErr != nil || current != pending[name] || current != m.shims[name] {
-				return fmt.Errorf("Vite+ link %s changed. Retry sync", path)
+				return fmt.Errorf("%s link %s changed. Retry sync", m.label, path)
 			}
 			if err := os.Rename(path, saved); err != nil {
 				return err
@@ -235,12 +234,12 @@ func (e Engine) refreshVite(m migration) (err error) {
 			}()
 		}
 	}
-	if err = runVendor(e.Home, m.path, []string{"env", "setup", "--refresh"}, nil, nil); err != nil {
+	if err = runVendor(e.Home, m.path, strings.Fields(m.spec.Refresh), nil, nil); err != nil {
 		return err
 	}
 	for name := range m.shims {
 		if err = maintenance.CheckStandalone(e.Home, filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("verify Vite+ shim %s: %w", name, err)
+			return fmt.Errorf("verify %s shim %s: %w", m.label, name, err)
 		}
 	}
 	return nil
@@ -294,14 +293,14 @@ func (e Engine) prepareStandalone(ms []migration) error {
 		if err := e.verifyStandalone(m); err != nil {
 			return fmt.Errorf("Homebrew kept: %w", err)
 		}
-		if m.label == "vite-plus" {
-			if err := e.refreshVite(m); err != nil {
-				return fmt.Errorf("Vite+ shim repair failed. Homebrew kept: %w", err)
+		if m.spec.Refresh != "" {
+			if err := e.refreshShims(m); err != nil {
+				return fmt.Errorf("%s shim repair failed. Homebrew kept: %w", m.label, err)
 			}
-			for _, args := range [][]string{{"env", "install", "lts"}, {"env", "install", "bun@latest"}} {
-				if err := runVendor(e.Home, m.path, args, nil, nil); err != nil {
-					return fmt.Errorf("Vite+ setup incomplete. Homebrew kept: %w", err)
-				}
+		}
+		for _, action := range m.spec.Setup {
+			if err := runVendor(e.Home, m.path, strings.Fields(action), nil, nil); err != nil {
+				return fmt.Errorf("%s setup incomplete. Homebrew kept: %w", m.label, err)
 			}
 		}
 		e.Say("  ✓ Verified standalone %s", m.label)
@@ -315,7 +314,7 @@ func (e Engine) finishStandalone(ms []migration) error {
 			return fmt.Errorf("recheck %s after migration: %w", m.label, err)
 		}
 		if m.untap {
-			if err := runBrew(e.Home, "untap voidzero-dev/vite-plus"); err != nil {
+			if err := runBrew(e.Home, "untap "+m.spec.Untap); err != nil {
 				return err
 			}
 		}

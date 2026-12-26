@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 )
 
 // Vendor installers do not inherit credentials, installer URL overrides,
@@ -32,23 +34,30 @@ func runVendor(home, exe string, args []string, script []byte, vars []string) er
 	return nil
 }
 
-const passBase = "https://proton.me/download/pass-cli/"
+// A versioned JSON manifest indexes executable URLs and digests by OS and
+// architecture. Never trust a URL outside the catalog's exact asset template.
+type binaryManifest struct {
+	URL, Key, Asset string
+	OS, Arch        map[string]string
+}
 
-func passAsset(b []byte, platform, arch string) (string, string, error) {
-	var manifest struct {
-		FormatVersion   int
-		PassCliVersions struct {
-			Version string
-			URLs    map[string]map[string]struct{ URL, Hash string }
-		}
+func (m binaryManifest) resolve(b []byte, goos, goarch string) (string, string, error) {
+	platform, arch := m.OS[goos], m.Arch[goarch]
+	var doc map[string]json.RawMessage
+	var format int
+	var entry struct {
+		Version string
+		URLs    map[string]map[string]struct{ URL, Hash string }
 	}
-	if json.Unmarshal(b, &manifest) != nil || manifest.FormatVersion != 1 {
-		return "", "", errors.New("unsupported Proton manifest")
+	if platform == "" || arch == "" || json.Unmarshal(b, &doc) != nil ||
+		json.Unmarshal(doc["formatVersion"], &format) != nil || format != 1 ||
+		json.Unmarshal(doc[m.Key], &entry) != nil || !stable.MatchString(entry.Version) {
+		return "", "", errors.New("unsupported release manifest or platform")
 	}
-	p := manifest.PassCliVersions
-	asset := p.URLs[platform][arch]
-	if !stable.MatchString(p.Version) || !validKey(asset.Hash) || asset.URL != passBase+p.Version+"/pass-cli-"+platform+"-"+arch {
-		return "", "", errors.New("unexpected Proton release URL or SHA-256")
+	asset := entry.URLs[platform][arch]
+	expected := strings.NewReplacer("{version}", entry.Version, "{os}", platform, "{arch}", arch).Replace(m.Asset)
+	if !validKey(asset.Hash) || asset.URL != expected {
+		return "", "", errors.New("unexpected release URL or SHA-256")
 	}
 	return asset.URL, asset.Hash, nil
 }
@@ -115,44 +124,39 @@ func (e Engine) installStandalone(m migration) error {
 		vars := append([]string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin:" + dir}, m.spec.Env...)
 		return runVendor(e.Home, "/bin/"+m.spec.Script, nil, data, vars)
 	}
-	switch m.label {
-	case "mise", "laravel":
-		repo, name := "laravel/cli-releases", "laravel-cli-installer.sh"
-		vars := []string{"LARAVEL_CLI_NO_MODIFY_PATH=1"}
-		if m.label == "mise" {
-			repo, name = "jdx/mise", "install.sh"
-			vars = []string{"MISE_INSTALL_PATH=" + m.path}
-		}
-		rel, err := latestRelease(repo)
+	if source := m.spec.github; source != nil {
+		rel, err := latestRelease(source.Repo)
 		if err != nil {
 			return err
 		}
-		data, err := rel.fetch(repo, name, 2<<20)
+		data, err := rel.fetch(source.Repo, source.assetName(rel.Tag), 2<<20)
 		if err != nil {
 			return err
+		}
+		vars := slices.Clone(source.Env)
+		if source.PathEnv != "" {
+			vars = append(vars, source.PathEnv+"="+m.path)
 		}
 		return runVendor(e.Home, "/bin/sh", nil, data, vars)
-	default:
-		x := m.spec.Installer
-		if m.label == "proton-pass-cli" {
-			platform := map[string]string{"darwin": "macos", "linux": "linux"}[runtime.GOOS]
-			arch := map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[runtime.GOARCH]
-			meta, err := download(passBase+"versions.json", 1<<20, "")
-			if err != nil {
-				return err
-			}
-			x.URL, x.SHA256, err = passAsset(meta, platform, arch)
-			if err != nil {
-				return err
-			}
-		}
-		data, err := fetchVerified(x.URL, x.SHA256, 256<<20, m.spec.Command)
+	}
+	x := m.spec.Installer
+	if manifest := m.spec.Manifest; manifest != nil {
+		meta, err := download(manifest.URL, 1<<20, "")
 		if err != nil {
 			return err
 		}
-		return publishExecutable(m.path, data)
+		x.URL, x.SHA256, err = manifest.resolve(meta, runtime.GOOS, runtime.GOARCH)
+		if err != nil {
+			return err
+		}
 	}
+	data, err := fetchVerified(x.URL, x.SHA256, 256<<20, m.spec.Command)
+	if err != nil {
+		return err
+	}
+	return publishExecutable(m.path, data)
 }
+
 func independentDir(home, dir string) error {
 	base, err := filepath.EvalSymlinks(home)
 	if err != nil {

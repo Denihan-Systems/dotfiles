@@ -99,7 +99,7 @@ func Run(args []string) error {
 	case "mise":
 		return maintenance.Mise(home, args)
 	case "update", "cleanup":
-		return maintenance.Run(home, command, args, vendorRelease, loadUpdaters)
+		return bundled.Maintenance.Run(home, command, args, bundled.vendorRelease, bundled.loadUpdaters)
 	case "purge":
 		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 			terminal.Say("dotfiles purge · preview project artifacts with mo purge --dry-run")
@@ -226,7 +226,7 @@ func Run(args []string) error {
 		if repair || opt.Yes {
 			return errors.New("--catalog cannot be combined with --apply or --yes")
 		}
-		showCatalog()
+		bundled.showCatalog()
 		return nil
 	}
 	if command == "init" {

@@ -16,7 +16,7 @@ func (e Engine) merge(path, out string) error {
 		return errors.New("use --path with a tracked file and --out with a new filename")
 	}
 	ext := strings.ToLower(filepath.Ext(path))
-	if !slices.Contains([]string{".txt", ".md", ".css", ".conf", ".ghostty", ".zshrc", ".zprofile", ".zshenv", ".bashrc"}, ext) || strings.HasPrefix(strings.ToLower(path), ".ssh/") {
+	if !slices.Contains(bundled.Files.MergeExtensions, ext) || strings.HasPrefix(strings.ToLower(path), ".ssh/") {
 		return errors.New("manual review required for this format. Use export without --merge")
 	}
 	s, err := e.load()

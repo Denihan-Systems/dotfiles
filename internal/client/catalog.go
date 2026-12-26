@@ -35,37 +35,210 @@ type Installer struct {
 	Check         []string `toml:"check"`
 }
 
+// Catalog-only capabilities stay outside Installer, the private config schema.
 type provider struct {
 	Installer
-	Label string `toml:"label"`
+	Label, Untap, Refresh string
+	Shims, Setup          []string
+	Manifest              *binaryManifest
+	GlobalReport          string   `toml:"global_report"`
+	QuietStages           []string `toml:"quiet_stages"`
+	github                *githubSource
+}
+
+type softwareCatalog struct {
+	Tool        []provider
+	GitHub      map[string]*githubSource
+	Maintenance maintenance.Plan
+	Files       struct {
+		Initial, Review, Generated []string
+		MergeExtensions            []string `toml:"merge_extensions"`
+	}
+	byLabel map[string]provider
 }
 
 //go:embed catalog.toml
 var catalogTOML string
 
-var catalog, vendors = readCatalog()
+var bundled = func() softwareCatalog {
+	c, err := parseCatalog(catalogTOML)
+	if err != nil {
+		panic(fmt.Errorf("invalid software catalog: %w", err))
+	}
+	return c
+}()
 
-func readCatalog() ([]provider, map[string]provider) {
-	var doc struct{ Tool []provider }
-	meta, err := toml.Decode(catalogTOML, &doc)
-	if err != nil || len(meta.Undecoded()) != 0 {
-		panic(fmt.Sprintf("invalid standalone catalog: %v %v", err, meta.Undecoded()))
+func parseCatalog(raw string) (softwareCatalog, error) {
+	var c softwareCatalog
+	meta, err := toml.Decode(raw, &c)
+	if err != nil {
+		return c, err
 	}
-	index := make(map[string]provider)
-	for i := range doc.Tool {
-		p := &doc.Tool[i]
-		p.Path = p.installPath()
-		if p.Label == "" || index[p.Label].Label != "" {
-			panic("empty or duplicate standalone label")
+	if unknown := meta.Undecoded(); len(unknown) != 0 {
+		return c, fmt.Errorf("unknown fields: %v", unknown)
+	}
+	for cmd, source := range c.GitHub {
+		if !safeCommand(cmd) || !source.valid() {
+			return c, fmt.Errorf("invalid GitHub source for %s", cmd)
 		}
-		index[p.Label] = *p
 	}
-	return doc.Tool, index
+	c.byLabel = make(map[string]provider)
+	claims := make(map[string]string)
+	updates := make(map[string]bool)
+	for i := range c.Tool {
+		p := &c.Tool[i]
+		p.Path = p.installPath()
+		p.github = c.GitHub[p.Command]
+		if !safeCommand(p.Label) || c.byLabel[p.Label].Label != "" {
+			return c, fmt.Errorf("invalid or duplicate label %q", p.Label)
+		}
+		if err := p.prepare(); err != nil {
+			return c, fmt.Errorf("%s: %w", p.Label, err)
+		}
+		if err := p.claim(p.Label, claims); err != nil {
+			return c, err
+		}
+		if p.hasUpdate() {
+			updates[p.Command] = true
+		}
+		c.byLabel[p.Label] = *p
+	}
+	for _, s := range slices.Concat(c.Maintenance.Before, c.Maintenance.After) {
+		if s.Release {
+			source := c.GitHub[s.Tool]
+			if source == nil || source.VersionPrefix == "" || source.PathEnv != "" {
+				return c, fmt.Errorf("missing or incompatible release source for %s", s.Tool)
+			}
+		}
+		if err := validateStep(s, updates); err != nil {
+			return c, err
+		}
+	}
+	cleanup := make(map[string]bool)
+	for _, s := range c.Maintenance.Cleanup {
+		if s.Release || len(s.Checks) > 0 {
+			return c, fmt.Errorf("invalid cleanup step %s", s.Name)
+		}
+		if err := validateStep(s, cleanup); err != nil {
+			return c, err
+		}
+	}
+	for _, pattern := range c.Files.Generated {
+		if _, err := filepath.Match(pattern, ""); err != nil {
+			return c, fmt.Errorf("invalid generated file pattern %q", pattern)
+		}
+	}
+	return c, nil
 }
 
-func showCatalog() {
-	for _, p := range catalog {
-		terminal.Say("  %s = %q  →  ~/%s  ·  dotfiles update %s", p.Label, p.Command, p.Path, p.Command)
+func validateStep(s maintenance.Step, names map[string]bool) error {
+	if !safeCommand(s.Name) || !safeCommand(s.Tool) || names[s.Name] {
+		return fmt.Errorf("invalid or duplicate maintenance step %q", s.Name)
+	}
+	if s.Release && (len(s.Commands) > 0 || len(s.Checks) > 0) {
+		return fmt.Errorf("release step %s cannot also run commands", s.Name)
+	}
+	if !s.Release && len(s.Commands) == 0 {
+		return fmt.Errorf("missing commands for %s", s.Name)
+	}
+	if s.Probe != "" && !safeAction(s.Probe) {
+		return fmt.Errorf("invalid probe for %s", s.Name)
+	}
+	names[s.Name] = true
+	for _, action := range slices.Concat(s.Commands, s.Checks) {
+		if !safeAction(action) {
+			return fmt.Errorf("invalid arguments for %s", s.Name)
+		}
+	}
+	return nil
+}
+
+func ownerRepo(s string) bool {
+	owner, repo, ok := strings.Cut(s, "/")
+	return ok && safeCommand(owner) && safeCommand(repo)
+}
+
+func (s githubSource) valid() bool {
+	if !ownerRepo(s.Repo) || !safeCommand(s.assetName("1.2.3")) {
+		return false
+	}
+	switch s.Kind {
+	case "signed-pkg":
+		return strings.HasSuffix(s.Asset, ".pkg") && len(s.Env) == 0 && s.PathEnv == ""
+	case "sh":
+		for _, flag := range s.Env {
+			if !validFlag(flag) {
+				return false
+			}
+		}
+		return s.PathEnv == "" || !strings.Contains(s.PathEnv, "=") && validFlag(s.PathEnv+"=path")
+	default:
+		return false
+	}
+}
+
+func (p *provider) prepare() error {
+	// Each built-in must resolve to exactly one verified installation source.
+	if p.Install != nil || p.UpdateCommand != nil || p.CheckCommand != nil {
+		return fmt.Errorf("helper commands are private config only")
+	}
+	if p.Manifest != nil && p.github != nil {
+		return fmt.Errorf("conflicting manifest and GitHub sources")
+	}
+	if p.github != nil {
+		if p.github.Kind != "sh" || p.VersionPrefix != "" {
+			return fmt.Errorf("invalid standalone release or duplicate version prefix")
+		}
+		p.VersionPrefix = p.github.VersionPrefix
+	}
+	if m := p.Manifest; m != nil {
+		if !httpsURL(m.URL) || !httpsURL(m.Asset) || m.Key == "" || len(m.OS) == 0 || len(m.Arch) == 0 {
+			return fmt.Errorf("invalid binary manifest")
+		}
+	}
+	if err := p.validateRecipe(p.Label, p.github != nil || p.Manifest != nil); err != nil {
+		return err
+	}
+	if p.Untap != "" && !ownerRepo(p.Untap) {
+		return fmt.Errorf("invalid Homebrew tap %q", p.Untap)
+	}
+	if (len(p.Shims) > 0) != (p.Refresh != "") || p.Refresh != "" && !safeAction(p.Refresh) {
+		return fmt.Errorf("shims require a refresh command")
+	}
+	if p.GlobalReport != "" && (!safeAction(p.GlobalReport) || slices.Contains(p.Check, p.GlobalReport)) {
+		return fmt.Errorf("invalid or duplicate global report")
+	}
+	if !p.hasUpdate() && (len(p.QuietStages) > 0 || p.GlobalReport != "") {
+		return fmt.Errorf("output options require an updater")
+	}
+	for _, shim := range p.Shims {
+		if !safeCommand(shim) || shim == p.Command {
+			return fmt.Errorf("invalid shim %q", shim)
+		}
+	}
+	for _, action := range p.Setup {
+		if !safeAction(action) {
+			return fmt.Errorf("invalid setup command")
+		}
+	}
+	return nil
+}
+
+func (c softwareCatalog) showCatalog() {
+	steps := slices.Concat(c.Maintenance.Before, c.Maintenance.After)
+	for _, p := range c.Tool {
+		suffix := ""
+		if p.hasUpdate() {
+			suffix = "  ·  dotfiles update " + p.Command
+		} else {
+			for _, step := range steps {
+				if step.Tool == p.Command {
+					suffix = "  ·  dotfiles update " + step.Name
+					break
+				}
+			}
+		}
+		terminal.Say("  %s = %q  →  ~/%s%s", p.Label, p.Command, p.Path, suffix)
 	}
 }
 
@@ -92,7 +265,20 @@ func helperArgs(home string, args []string) []string {
 func (x Installer) hasUpdate() bool { return len(x.Update) > 0 || len(x.UpdateCommand) > 0 }
 func (x Installer) managed() bool   { return x.URL != "" || len(x.Install) > 0 }
 
+func validFlag(v string) bool {
+	return installerFlag(v) && !strings.HasPrefix(v, "BASH_") && !strings.HasPrefix(v, "LD_") && !strings.HasPrefix(v, "DYLD_")
+}
+
+func httpsURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
 func (x Installer) validate(label string) error {
+	return x.validateRecipe(label, false)
+}
+
+func (x Installer) validateRecipe(label string, dynamicSource bool) error {
 	for _, argv := range [][]string{x.Install, x.UpdateCommand, x.CheckCommand} {
 		if argv == nil {
 			continue
@@ -125,16 +311,19 @@ func (x Installer) validate(label string) error {
 		return fmt.Errorf("check requires update for %s", label)
 	}
 	for _, v := range x.Env {
-		if x.Script == "" || !installerFlag(v) || strings.HasPrefix(v, "BASH_") || strings.HasPrefix(v, "LD_") || strings.HasPrefix(v, "DYLD_") {
+		if x.Script == "" || !validFlag(v) {
 			return fmt.Errorf("invalid installer environment for %s", label)
 		}
 	}
 	if !x.managed() && x.SHA256 == "" && x.Script == "" && x.Path == "" && x.VersionPrefix == "" && len(x.Brew) == 0 && x.hasUpdate() {
 		return nil // Update an already installed tool on PATH.
 	}
-	if len(x.Install) == 0 {
-		u, err := url.Parse(x.URL)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !validKey(x.SHA256) {
+	if dynamicSource {
+		if x.managed() || x.SHA256 != "" || x.Script != "" || len(x.Env) > 0 {
+			return fmt.Errorf("conflicting download sources for %s", label)
+		}
+	} else if len(x.Install) == 0 {
+		if !httpsURL(x.URL) || !validKey(x.SHA256) {
 			return fmt.Errorf("invalid local installer for %s. Supply an HTTPS URL and SHA-256", label)
 		}
 		if x.Script != "" && x.Script != "sh" && x.Script != "bash" {
@@ -162,11 +351,13 @@ func (p Installer) updater(home string) maintenance.Updater {
 	}
 }
 
-func loadUpdaters(home, path string) ([]maintenance.Updater, error) {
+func (catalog softwareCatalog) loadUpdaters(home, path string) ([]maintenance.Updater, error) {
 	var list []maintenance.Updater
-	for _, p := range catalog {
+	for _, p := range catalog.Tool {
 		if p.hasUpdate() {
-			list = append(list, p.updater(home))
+			u := p.updater(home)
+			u.QuietStages, u.GlobalReport = p.QuietStages, p.GlobalReport
+			list = append(list, u)
 		}
 	}
 	if path == "" {
@@ -200,7 +391,7 @@ func (c Config) providers() (map[string]provider, error) {
 		if !safeCommand(tool) {
 			return nil, fmt.Errorf("invalid command for %s", label)
 		}
-		spec, known := vendors[label]
+		spec, known := bundled.byLabel[label]
 		if !known {
 			spec.Command = tool
 		}
@@ -211,7 +402,7 @@ func (c Config) providers() (map[string]provider, error) {
 			if err := x.validate(label); err != nil {
 				return nil, err
 			}
-			if x.hasUpdate() && (maintenance.ReservedStep(x.Command) || slices.ContainsFunc(catalog, func(p provider) bool { return p.Command == x.Command })) {
+			if x.hasUpdate() && (bundled.Maintenance.ReservedStep(x.Command) || slices.ContainsFunc(bundled.Tool, func(p provider) bool { return p.Command == x.Command })) {
 				return nil, fmt.Errorf("reserved update step %q", x.Command)
 			}
 			spec.Installer = x
@@ -222,14 +413,21 @@ func (c Config) providers() (map[string]provider, error) {
 		if spec.Command != tool {
 			return nil, fmt.Errorf("expected %q for %s", spec.Command, label)
 		}
-		for _, id := range append(slices.Clone(spec.Brew), "command "+tool) {
-			kind, name, _ := strings.Cut(id, " ")
-			if (kind != "formula" && kind != "cask" && id != "command "+tool) || !packageName(name) || owners[id] != "" {
-				return nil, fmt.Errorf("invalid or duplicate provider claim %q", id)
-			}
-			owners[id] = label
+		if err := spec.claim(label, owners); err != nil {
+			return nil, err
 		}
 		result[label] = spec
 	}
 	return result, nil
+}
+
+func (p provider) claim(label string, owners map[string]string) error {
+	for _, id := range append(slices.Clone(p.Brew), "command "+p.Command) {
+		kind, name, _ := strings.Cut(id, " ")
+		if (kind != "formula" && kind != "cask" && id != "command "+p.Command) || !packageName(name) || owners[id] != "" {
+			return fmt.Errorf("invalid or duplicate provider claim %q", id)
+		}
+		owners[id] = label
+	}
+	return nil
 }

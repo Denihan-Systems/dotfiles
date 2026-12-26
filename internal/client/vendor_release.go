@@ -15,8 +15,18 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-// The two standalone distribution channels without an update subcommand.
-// The asset origin, repository and filename are fixed by the client.
+// Only the bundled catalog supplies release origins and asset names.
+type githubSource struct {
+	Repo, Asset, Kind string
+	VersionPrefix     string `toml:"version_prefix"`
+	Env               []string
+	PathEnv           string `toml:"path_env"`
+}
+
+func (s githubSource) assetName(tag string) string {
+	return strings.ReplaceAll(s.Asset, "{version}", strings.TrimPrefix(tag, "v"))
+}
+
 type release struct {
 	Tag    string `json:"tag_name"`
 	Assets []struct{ Name, Digest string }
@@ -53,11 +63,13 @@ func (r release) asset(name string, data []byte) error {
 	}
 	return errors.New("missing or mismatched publisher SHA-256. Installer rejected")
 }
-func vendorRelease(home, name string, check, verbose bool) error {
-	repo, prefix := "laravel/cli-releases", "Laravel CLI "
-	if name == "container" {
-		repo, prefix = "apple/container", "container CLI version "
+
+func (c softwareCatalog) vendorRelease(home, name string, check, verbose bool) error {
+	source := c.GitHub[name]
+	if source == nil || source.VersionPrefix == "" {
+		return fmt.Errorf("missing release definition for %s", name)
 	}
+	repo, prefix := source.Repo, source.VersionPrefix
 	cmd := exec.Command(name, "--version")
 	cmd.Dir = home
 	b, err := cmd.Output()
@@ -83,15 +95,12 @@ func vendorRelease(home, name string, check, verbose bool) error {
 	if check || !protocol.Newer(current, latest) {
 		return nil
 	}
-	asset := "laravel-cli-installer.sh"
-	if name == "container" {
-		asset = "container-" + latest + "-installer-signed.pkg"
-	}
+	asset := source.assetName(r.Tag)
 	data, err := r.fetch(repo, asset, 256<<20)
 	if err != nil {
 		return err
 	}
-	if name == "container" {
+	if source.Kind == "signed-pkg" {
 		path := filepath.Join(home, "Downloads", asset)
 		if err = atomicFile(path, data, false); err != nil {
 			return err
@@ -102,12 +111,12 @@ func vendorRelease(home, name string, check, verbose bool) error {
 		if err = exec.Command("/usr/bin/open", path).Run(); err != nil {
 			return err
 		}
-		terminal.Say("    Finish the Apple Container update in Installer. Package saved to %s", path)
+		terminal.Say("    Finish the %s update in Installer. Package saved to %s", name, path)
 		return nil
 	}
 	cmd = exec.Command("/bin/sh")
 	cmd.Dir = home
-	cmd.Env = append(cmd.Environ(), "LARAVEL_CLI_NO_MODIFY_PATH=1")
+	cmd.Env = append(cmd.Environ(), source.Env...)
 	cmd.Stdin = strings.NewReader(string(data))
 	if err = terminal.RunCommand(cmd, name, verbose); err != nil {
 		return err
@@ -116,7 +125,7 @@ func vendorRelease(home, name string, check, verbose bool) error {
 	cmd.Dir = home
 	b, err = cmd.Output()
 	if err != nil || strings.TrimSpace(string(b)) != prefix+latest {
-		return errors.New("Laravel installer completed but PATH does not resolve the new release")
+		return fmt.Errorf("%s installer completed but PATH does not resolve the new release", name)
 	}
 	return nil
 }

@@ -14,7 +14,7 @@ func TestCatalog(t *testing.T) {
 	out, err := captureMaintenance(t, "standalone", "--catalog")
 	must(t, err)
 	c := Config{Standalone: map[string]string{}}
-	for _, p := range catalog {
+	for _, p := range bundled.Tool {
 		c.Standalone[p.Label] = p.Command
 		if !strings.Contains(out, fmt.Sprintf("%s = %q", p.Label, p.Command)) || !strings.Contains(out, "~/"+p.Path) {
 			t.Fatal(out)
@@ -32,7 +32,7 @@ func TestCodexMigration(t *testing.T) {
 	a, _, _ := brewPair(t)
 	a.Standalone = map[string]string{"codex": "codex"}
 	put(t, a, "cask", "codex\ncodex-app\n")
-	p := vendors["codex"]
+	p := bundled.byLabel["codex"]
 	if p.Script != "sh" || strings.Join(p.Env, " ") != "CODEX_NON_INTERACTIVE=1" {
 		t.Fatal(p)
 	}
@@ -247,5 +247,130 @@ func TestInvalidHelperCommands(t *testing.T) {
 		if x.validate("demo") == nil {
 			t.Errorf("accepted %+v", x)
 		}
+	}
+}
+
+// No built-in label, step name or repository matches this fixture.
+func TestCatalogReleaseLifecycle(t *testing.T) {
+	c, err := parseCatalog(`
+[[tool]]
+label = "example"
+command = "demo"
+setup = ["init --local"]
+[github.demo]
+repo = "example/cli"
+asset = "install-{version}.sh"
+kind = "sh"
+env = ["DEMO_NON_INTERACTIVE=1"]
+version_prefix = "Demo "
+[maintenance]
+after = [{name = "example-release", tool = "demo", release = true}]
+cleanup = [{name = "demo", tool = "demo", commands = ["cache prune"]}]
+`)
+	must(t, err)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", filepath.Join(home, ".local/bin"))
+	a := Engine{Home: home, Say: func(string, ...any) {}}
+	spec := c.byLabel["example"]
+	m := migration{label: spec.Label, spec: spec, path: filepath.Join(home, spec.Path), install: true}
+	const latest = "https://api.github.com/repos/example/cli/releases/latest"
+	publish := func(v string) {
+		script := fmt.Sprintf(`set -eu
+test "$DEMO_NON_INTERACTIVE" = 1
+/bin/cat > "$HOME/.local/bin/demo" <<'TOOL'
+#!/bin/sh
+if [ "$1" = --version ]; then echo "Demo %s"; else echo "$*" >> "$HOME/calls"; fi
+TOOL
+/bin/chmod +x "$HOME/.local/bin/demo"
+`, v)
+		mockDownloads(t, map[string]string{
+			latest: fmt.Sprintf(`{"tag_name":"v%[1]s","assets":[{"name":"install-%[1]s.sh","digest":"sha256:%[2]s"}]}`, v, digest([]byte(script))),
+			"https://github.com/example/cli/releases/download/v" + v + "/install-" + v + ".sh": script,
+		})
+	}
+	publish("1.0.0")
+	must(t, a.prepareStandalone([]migration{m}))
+	expect(t, a, "calls", "init --local\n")
+	publish("1.1.0")
+	run := func(args ...string) error {
+		return c.Maintenance.Run(home, "update", args, c.vendorRelease, c.loadUpdaters)
+	}
+	must(t, run("example-release", "--check"))
+	must(t, run("-n"))
+	expect(t, a, "calls", "init --local\n")
+	data, err := os.ReadFile(m.path)
+	must(t, err)
+	if !strings.Contains(string(data), "Demo 1.0.0") {
+		t.Fatal("preview or check changed installed version")
+	}
+	must(t, run())
+	expect(t, a, "calls", "init --local\ncache prune\n")
+	data, err = os.ReadFile(m.path)
+	must(t, err)
+	if !strings.Contains(string(data), "Demo 1.1.0") {
+		t.Fatal("release did not upgrade")
+	}
+}
+
+func TestInvalidBundledCatalog(t *testing.T) {
+	const tool = `
+[[tool]]
+label = "example"
+command = "demo"
+update = ["upgrade"]
+`
+	const source = `
+[github.demo]
+repo = "example/cli"
+asset = "install.sh"
+kind = "sh"
+version_prefix = "Demo "
+`
+	_, err := parseCatalog(tool + source)
+	must(t, err)
+	for name, raw := range map[string]string{
+		"unknown field":     tool + `unknown_option = true` + source,
+		"duplicate label":   tool + tool + source,
+		"duplicate command": tool + strings.Replace(tool, "example", "other", 1) + source,
+		"unknown kind":      strings.Replace(source, `kind = "sh"`, `kind = "unknown"`, 1),
+		"unsafe asset":      strings.Replace(source, "install.sh", "../install.sh", 1),
+		"missing release": `[maintenance]
+after = [{name = "release", tool = "missing", release = true}]`,
+		"duplicate step": tool + source + `[maintenance]
+before = [{name = "demo", tool = "other", commands = ["update"]}]`,
+		"unsafe shim": tool + `shims = ["../node"]
+refresh = "refresh"` + source,
+		"missing refresh": tool + `shims = ["node"]` + source,
+		"unsafe tap":      tool + `untap = "--force"` + source,
+		"insecure manifest": tool + `[tool.manifest]
+url = "http://example.org/versions.json"
+key = "versions"
+asset = "https://example.org/{version}/{os}-{arch}"
+os = { linux = "linux" }
+arch = { amd64 = "amd64" }`,
+		"unsafe environment":  source + `path_env = "BASH_ENV"`,
+		"conflicting sources": tool + `url = "https://example.org/file"` + source,
+	} {
+		if _, err := parseCatalog(raw); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestPrivateConfigRejectsCatalogOnlyOptions(t *testing.T) {
+	home := t.TempDir()
+	for _, option := range []string{`untap = "example/tap"`, `setup = ["init"]`, `manifest = {key = "example"}`, `quiet_stages = ["fetch"]`} {
+		put(t, Engine{Home: home}, "config.toml", fmt.Sprintf(`endpoint = "https://example.org"
+key = %q
+[standalone]
+demo = "demo"
+[installers.demo]
+command = "demo"
+update = ["update"]
+%s
+`, generateKey(), option))
+		_, err := loadConfig(filepath.Join(home, "config.toml"))
+		fails(t, err, "unknown config field")
 	}
 }

@@ -2,7 +2,6 @@
 package maintenance
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,14 +13,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
 // Updater actions are arguments to the managed tool or explicit private
 // helper commands. The runner never constructs a shell command line.
 type Updater struct {
+	QuietStages                 []string
+	GlobalReport                string
 	Command, Path               string
 	Update, Check               []string
 	UpdateCommand, CheckCommand []string
@@ -29,7 +28,9 @@ type Updater struct {
 
 type LoadUpdaters func(home, path string) ([]Updater, error)
 
-type step struct {
+type Step struct {
+	quietStages                 []string
+	globalReport                string
 	Name, Tool, Probe           string
 	Release                     bool
 	updateCommand, checkCommand []string
@@ -37,29 +38,18 @@ type step struct {
 	selfUpdater                 bool
 }
 
-func (s step) label() string {
+func (s Step) label() string {
 	if s.selfUpdater {
 		return s.Name + " (standalone)"
 	}
 	return s.Name
 }
 
-//go:embed steps.toml
-var stepsTOML string
-
-type stepList struct{ Before, After, Cleanup []step }
-
-var defaults = func() stepList {
-	var d stepList
-	meta, err := toml.Decode(stepsTOML, &d)
-	if err != nil || len(meta.Undecoded()) != 0 {
-		panic(fmt.Sprintf("invalid maintenance steps: %v %v", err, meta.Undecoded()))
-	}
-	return d
-}()
+// Plan specifies the maintenance steps around the standalone updaters.
+type Plan struct{ Before, After, Cleanup []Step }
 
 // ReservedStep protects existing maintenance steps from local overrides.
-func ReservedStep(name string) bool {
+func (defaults Plan) ReservedStep(name string) bool {
 	for _, s := range slices.Concat(defaults.Before, defaults.After) {
 		if name == s.Name || name == s.Tool {
 			return true
@@ -68,13 +58,17 @@ func ReservedStep(name string) bool {
 	return false
 }
 
-func updateSteps(updaters []Updater) []step {
+func (defaults Plan) updateSteps(updaters []Updater) []Step {
 	list := slices.Clone(defaults.Before)
 	for _, u := range updaters {
-		s := step{
+		s := Step{
 			Name: u.Command, Tool: u.Command, selfUpdater: true,
 			Commands: u.Update, Checks: u.Check,
+			quietStages: u.QuietStages, globalReport: u.GlobalReport,
 			updateCommand: u.UpdateCommand, checkCommand: u.CheckCommand,
+		}
+		if u.GlobalReport != "" {
+			s.Checks = append(slices.Clone(s.Checks), u.GlobalReport)
 		}
 		if u.Path != "" {
 			s.Tool = u.Path
@@ -94,11 +88,11 @@ type ReleaseUpdater func(home, name string, check, verbose bool) error
 
 // PreviewPurge lists project artifacts without deleting them.
 func PreviewPurge(home string) error {
-	return step{Tool: "mo"}.vendor(home, "purge --dry-run", false, true)
+	return Step{Tool: "mo"}.vendor(home, "purge --dry-run", false, true)
 }
 
 // Run plans and executes an update or cache cleanup.
-func Run(home, command string, args []string, release ReleaseUpdater, load LoadUpdaters) error {
+func (defaults Plan) Run(home, command string, args []string, release ReleaseUpdater, load LoadUpdaters) error {
 	list := defaults.Cleanup
 	var config string
 	f := flag.NewFlagSet("dotfiles "+command, flag.ContinueOnError)
@@ -145,7 +139,7 @@ func Run(home, command string, args []string, release ReleaseUpdater, load LoadU
 		if err != nil {
 			return err
 		}
-		list = updateSteps(updaters)
+		list = defaults.updateSteps(updaters)
 	}
 	var names []string
 	for _, s := range list {
@@ -174,7 +168,7 @@ func Run(home, command string, args []string, release ReleaseUpdater, load LoadU
 	if detailed {
 		terminal.Say("Dotfiles  ·  %s", command)
 	}
-	var plan []step
+	var plan []Step
 	for _, s := range list {
 		if len(selected) > 0 && !slices.Contains(selected, s.Name) {
 			continue
@@ -192,7 +186,7 @@ func Run(home, command string, args []string, release ReleaseUpdater, load LoadU
 			}
 		}
 		if err == nil && s.Probe != "" && !dry {
-			// Search opts into self updates and is skipped by ordinary cask upgrades.
+			// Some steps require a specific installed package.
 			probe := vendorCommand(home, s.Tool, s.Probe)
 			if detailed || len(selected) > 0 {
 				probe.Stderr = os.Stderr
@@ -311,11 +305,11 @@ func Run(home, command string, args []string, release ReleaseUpdater, load LoadU
 	return nil
 }
 
-func (s step) canCheck() bool {
+func (s Step) canCheck() bool {
 	return s.Release || len(s.Checks) > 0 || len(s.checkCommand) > 0
 }
 
-func (s step) external(check bool) []string {
+func (s Step) external(check bool) []string {
 	if check {
 		return s.checkCommand
 	}
@@ -332,7 +326,7 @@ func commandLine(argv []string) string {
 	return strings.Join(out, " ")
 }
 
-func (s step) run(home string, check, verbose bool, release ReleaseUpdater) error {
+func (s Step) run(home string, check, verbose bool, release ReleaseUpdater) error {
 	if argv := s.external(check); len(argv) > 0 {
 		path, err := exec.LookPath(s.Tool)
 		if err != nil {
@@ -348,7 +342,7 @@ func (s step) run(home string, check, verbose bool, release ReleaseUpdater) erro
 		return s.checkSelfUpdater(home, path)
 	}
 	if s.Release {
-		return release(home, s.Name, check, verbose)
+		return release(home, s.Tool, check, verbose)
 	}
 	actions := s.Commands
 	if check {
@@ -386,7 +380,7 @@ func CheckStandalone(home, path string) error {
 
 // A self-updater should never overwrite the copy managed by Homebrew.
 // Homebrew itself remains free to upgrade that copy.
-func (s step) checkSelfUpdater(home, path string) error {
+func (s Step) checkSelfUpdater(home, path string) error {
 	if filepath.IsAbs(s.Tool) {
 		return CheckStandalone(home, path)
 	}
@@ -411,14 +405,14 @@ func vendorArgs(home, tool string, args []string) *exec.Cmd {
 	return cmd
 }
 
-func (s step) output(cmd *exec.Cmd, check, verbose bool) error {
+func (s Step) output(cmd *exec.Cmd, check, verbose bool) error {
 	if check && s.Name != "tools" {
 		return terminal.RunCheck(cmd, s.Name, verbose)
 	}
-	return terminal.RunCommand(cmd, s.Name, verbose)
+	return terminal.RunCommand(cmd, s.Name, verbose, s.quietStages...)
 }
 
-func (s step) vendor(home, args string, check, verbose bool) error {
+func (s Step) vendor(home, args string, check, verbose bool) error {
 	cmd := vendorCommand(home, s.Tool, args)
 	if s.Name == "tools" {
 		cmd.Env = append(cmd.Env, "MISE_AUTO_INSTALL=false", "MISE_YES=false")
@@ -428,10 +422,10 @@ func (s step) vendor(home, args string, check, verbose bool) error {
 			return err
 		}
 	}
-	if s.Tool == "vp" && args == "outdated --global --format json" {
+	if check && s.globalReport != "" && args == s.globalReport {
 		cmd.Stderr = os.Stderr
 		data, err := cmd.Output()
-		return reportVP(data, err)
+		return reportGlobalPackages(s.Name, data, err)
 	}
 	if err := s.output(cmd, check, verbose); err != nil {
 		return fmt.Errorf("%s %s: %w", s.Tool, args, err)
@@ -439,23 +433,23 @@ func (s step) vendor(home, args string, check, verbose bool) error {
 	return nil
 }
 
-// Vite+ exits 1 both for available updates and for failures. Accept 1
+// Some updaters exit 1 for both available updates and failures. Accept 1
 // only with a nonempty, well-formed global package report.
-func reportVP(data []byte, err error) error {
+func reportGlobalPackages(tool string, data []byte, err error) error {
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
 		return err
 	}
 	var pkgs map[string]struct{ Current, Latest, Dependent string }
 	if json.Unmarshal(data, &pkgs) != nil || pkgs == nil || err != nil && len(pkgs) == 0 {
-		return errors.New("Vite+ global update check failed")
+		return fmt.Errorf("%s global update check failed", tool)
 	}
 	for _, name := range slices.Sorted(maps.Keys(pkgs)) {
 		p := pkgs[name]
 		if p.Current == "" || p.Latest == "" || p.Dependent != "global" {
-			return errors.New("invalid Vite+ package report")
+			return fmt.Errorf("invalid %s package report", tool)
 		}
-		terminal.Say("  vp · %s · %s → %s", name, p.Current, p.Latest)
+		terminal.Say("  %s · %s · %s → %s", tool, name, p.Current, p.Latest)
 	}
 	return nil
 }

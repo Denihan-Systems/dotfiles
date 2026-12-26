@@ -40,6 +40,17 @@ Ask your server operator for the HTTPS address or [deploy your own server](docs/
 
 Back up your private config securely. It contains the key needed to decrypt your history. The server cannot recover it for you.
 
+## Manage software
+
+You can preview software updates on one device without setting up sync. These commands show what your installed version of Dotfiles supports.
+
+```sh
+dotfiles update -n             # Preview updates for installed software
+dotfiles standalone --catalog  # List tools Dotfiles can install directly
+```
+
+To [install a standalone tool](docs/software.md#standalone-tools), select it in your private config and review the migration plan. To [add support for a tool](docs/development.md#add-default-software-support) in future builds, edit the [bundled catalog](internal/client/catalog.toml).
+
 ## Guides
 
 | Guide | What you'll learn |
@@ -50,6 +61,6 @@ Back up your private config securely. It contains the key needed to decrypt your
 | [Software](docs/software.md) | Capture macOS settings, install locked mise and Nix tools, and manage Homebrew and standalone software |
 | [Server administration](docs/server.md) | Deploy the server, manage accounts, and back up histories |
 | [CLI releases](docs/releases.md) | Update the CLI or publish a signed bundle for your server |
-| [Development](docs/development.md) | Build both programs and run isolated tests |
+| [Development](docs/development.md) | Build both programs, extend the software catalog, and run isolated tests |
 
 Run `dotfiles help` for the command list or `dotfiles help sync` for the options on a specific command.

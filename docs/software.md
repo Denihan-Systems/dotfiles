@@ -2,11 +2,23 @@
 
 # Software
 
-All software features are optional. Use [Homebrew sync](#share-homebrew-packages) to share a package list, [standalone tools](#standalone-tools) to check or install individual executables, and [local updates](#update-installed-software) to upgrade software on one device. To upgrade Dotfiles itself, use [`dotfiles self-update`](releases.md#update-the-cli).
+Software management is optional. Start with a preview to see what Dotfiles would do on this device.
+
+| I want to… | Start here |
+| --- | --- |
+| [Update installed software](#update-installed-software) | `dotfiles update -n` |
+| [Install a standalone tool](#standalone-tools) | `dotfiles standalone --catalog` |
+| [Add my own tool](#custom-installers) | Define a recipe in `~/.config/dotfiles/config.toml` |
+| [Share Homebrew packages](#share-homebrew-packages) | Track `.config/workstation/software.toml` |
+| [Install locked mise tools](#use-mise-across-devices) | `dotfiles mise tools` |
+| [Clean caches](#clean-caches) | `dotfiles cleanup` |
+| [Update Dotfiles itself](releases.md#update-the-cli) | `dotfiles self-update --check` |
+
+The [bundled catalog](../internal/client/catalog.toml) defines what ships with the CLI. **You can update an installed tool without opting into installation.** Adding a bundled tool to `[standalone]` also enables installation and migration from Homebrew.
 
 ## Use mise across devices
 
-Use `dotfiles mise` to check and apply one part of your home setup. Use a recent mise on `PATH` such as [2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18). Commands run from your home directory with `--no-hooks --no-env` and automatic installation disabled. Review incoming mise files as code before using them. Syncing the files does not run these actions.
+Run `dotfiles mise` to list the available actions. You need a recent mise on `PATH`, such as [2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18). Commands run from your home directory with `--no-hooks --no-env` and automatic installation disabled. Review incoming mise files as code before using them. Syncing the files does not run these actions.
 
 | Preview | What adding `--apply` does |
 | --- | --- |
@@ -108,27 +120,32 @@ Push, pull, restore, and the daemon never run package commands or vendor install
 
 ## Standalone tools
 
-A `[standalone]` entry maps a label to a command. Most labels only check whether a command is available on `PATH`. Run `dotfiles standalone --catalog` to list the bundled tools, destinations and update steps without a config or network connection. Selecting a catalog entry enables installation and migration from Homebrew. Add only the tools you want Dotfiles to manage this way.
+### 1. Find the tool
+
+Run `dotfiles standalone --catalog` to see the tools your CLI can install directly. This works offline without a config. Each line shows the TOML entry to copy, the installation path and the update command.
+
+For example, the Proton Pass CLI has the label `proton-pass-cli` and the executable `pass-cli`. Use the label on the left in TOML and the executable in `dotfiles update pass-cli -n`.
+
+### 2. Choose what Dotfiles should manage
+
+**Migrating can uninstall matching Homebrew packages.** To keep a tool under Homebrew management, leave it out of `[standalone]`. If you only want to upgrade an existing installation, start with [the update preview](#update-installed-software).
+
+To enable installation, add the entry to your [private config](configuration.md). If you already have a `[standalone]` table, add just the line below the header to that table.
 
 ```toml
 [standalone]
-codex = "codex"
-mise = "mise"
+proton-pass-cli = "pass-cli"
 ```
 
-| Built-in entry | Destination |
-| --- | --- |
-| `codex = "codex"` | `~/.local/bin/codex` |
-| `mise = "mise"` | `~/.local/bin/mise` |
-| `laravel = "laravel"` | `~/.laravel/bin/laravel` |
-| `proton-pass-cli = "pass-cli"` | `~/.local/bin/pass-cli` |
-| `vite-plus = "vp"` | `~/.local/share/vite-plus/bin/vp` |
+A label with no bundled or [private recipe](#custom-installers) only checks whether the command is on `PATH`.
 
-Run `dotfiles standalone` to inspect the plan without contacting the sync server. Use `dotfiles standalone --apply` to review and apply it locally. A full sync also includes these actions.
+### 3. Preview, apply and verify
 
-**Migration can uninstall matching Homebrew packages.** Managed tools take precedence over the Homebrew list. A full sync removes matching entries from the shared manifest. The CLI verifies replacements by absolute path before removing packages. Vite+ setup also refreshes shims, installs Node LTS and Bun, and can remove the old Homebrew tap. Open a fresh shell and run `dotfiles doctor` to check which executables are active.
+1. Run `dotfiles standalone`. Review the destinations, any commands to run and any proposed Homebrew removals. This preview does not contact the sync server.
+2. Run `dotfiles standalone --apply` to review and approve the local changes. Dotfiles verifies the replacement by its full path before removing matching packages.
+3. Open a new login shell. For this example, run `command -v pass-cli` and check that it points to `~/.local/bin/pass-cli`. If another copy takes priority, put the destination directory earlier on `PATH`.
 
-To leave a tool under Homebrew management, omit its standalone entry. To manage installation yourself, leave it out of both lists. The separate `update` command still looks for supported tools on `PATH`.
+A full `dotfiles sync` can also perform the migration and remove matching entries from the shared Homebrew manifest. Use [file-only sync](#sync-files-only) to defer those actions. Vite+ migration also refreshes executable links, installs Node LTS and Bun, and can remove the old Homebrew tap.
 
 ### Codex CLI
 
@@ -136,9 +153,20 @@ Add `codex = "codex"` to your existing `[standalone]` table for automatic instal
 
 If you already installed the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), no config change is needed for updates. Put `~/.local/bin` first on `PATH`. Run `dotfiles update codex -n` to preview or `dotfiles update codex --no-cleanup` to run just `codex update`. Codex manages its own downloads during updates and may restart its background server, interrupting active work. The CLI has no read-only update check, so `--check` skips it. Normal output hides successful installer events. Use `-v` to see the raw Codex log.
 
+## Custom installers
+
+Use a private recipe for a tool you want to manage yourself. You can do this without rebuilding Dotfiles. To add a tool for everyone who installs the CLI, follow [Add default software support](development.md#add-default-software-support).
+
+Choose **one** example below. Both use the label `example` and the executable `demo`. Replace them with your own unused names. The label in `[installers.example]` must match the key in `[standalone]`, and both commands must match. Merge entries into existing TOML tables to avoid duplicate headers.
+
+- [Use a helper](#private-install-and-update-commands) if a local script handles setup or needs arguments containing spaces.
+- [Use the tool's own updater](#self-updaters-and-pinned-downloads) if the tool updates itself. You can also provide a verified download for the first installation.
+
+For each standalone tool, shared tracking rules include only the label and command. Keep helpers and recipes private on each device. The CLI reserves bundled labels and update names.
+
 ### Private install and update commands
 
-Define a standalone tool directly in the private config. Merge its selection into the existing `[standalone]` table. For example, suppose you have an executable helper at `~/.config/dotfiles/manage-demo` that handles installation, updates and version checks.
+This example assumes you already have an executable helper at `~/.config/dotfiles/manage-demo`. It must accept `install`, `upgrade` and `check` as separate actions.
 
 ```toml
 [standalone]
@@ -159,11 +187,9 @@ Each array contains the executable followed by individual arguments. Use an abso
 - `dotfiles update demo -n` previews the updater. `dotfiles update demo` runs it for the installed tool. Use the executable name when selecting a step. The updater inherits the normal maintenance environment.
 - `dotfiles update demo --check` runs the optional read-only check. Omit `check_command` when the tool lacks a read-only check.
 
-Shared tracking rules carry only the label and executable name. Each device supplies its own helper and private recipe. See [the built-in update and cleanup steps](../internal/maintenance/steps.toml) for the default order. New private tools need no Go changes or rebuild.
-
 ### Self-updaters and pinned downloads
 
-You can add a tool in your private config without rebuilding Dotfiles. Pick an unused label and executable name. For a tool you already have on `PATH`, use just the following fields. Merge the selection into your existing `[standalone]` table.
+If `demo` is already on `PATH` and supports these commands, this is the entire recipe.
 
 ```toml
 [standalone]
@@ -194,20 +220,26 @@ brew = ["formula owner/tap/demo"]
 - The default destination is `~/.local/bin/<command>`. An optional home-relative `path` must end in `bin/<command>`. For scripts, set this to the location the vendor writes. Dotfiles verifies that executable with `--version` and uses it for updates even if another copy is first on `PATH`. The optional `version_prefix` must match the start of standard output.
 - The optional `brew` list authorizes removal of the exact named packages after verification. Omit `update` and `check` for install-only tools.
 
-Recipes stay local when you share tracking rules. Other devices receive only the label and command and need their own recipe for custom automation. Catalog labels and built-in update names are reserved. See the [bundled catalog](../internal/client/catalog.toml) for examples. Tools with specialized release verification or setup can also have Go handlers.
-
 ## Update installed software
 
-**`dotfiles update` runs without a confirmation prompt.** Built-in updates work without a sync config or a connection to your server. If a private config exists, Dotfiles validates it and includes selected local updates. Use `--config PATH` to select another private config. It runs vendor commands from your home directory and can upgrade local-only software.
+Start with a preview. Built-in updates work without a sync config or a connection to your server.
 
 ```sh
-dotfiles update -n                 # Preview without running vendor commands
-dotfiles update --check            # Query supported version checks
-dotfiles update tools              # Verify and install global locked tools
-dotfiles update                    # Run available updates, then clean caches
+dotfiles update -n
 ```
 
-Specify one or more step names to narrow the run. A full run skips unavailable tools. An explicitly selected step must be available. The default output labels each successful step and highlights changes and warnings. It suppresses progress bars and repeated messages. On failure it also shows the last few lines of context. Use `-q` to hide successful step labels or `-v` for full vendor output.
+Look for the step names on the left. Use one or more names to narrow the plan. For example, `dotfiles update formulae casks -n` previews just the Homebrew formula and cask upgrades.
+
+**Updates run immediately without asking for confirmation.** Choose one command for the action you want.
+
+| Command | What happens |
+| --- | --- |
+| `dotfiles update --check` | Ask vendors about available versions. This can refresh caches. Steps without a read-only check are skipped. |
+| `dotfiles update tools` | Check the global mise lock and install missing locked tools. |
+| `dotfiles update --no-cleanup` | Run all available update steps and keep caches. |
+| `dotfiles update` | Run all available updates, then [clean caches](#clean-caches) if all updates succeed. |
+
+Dotfiles runs vendor commands from your home directory. A full update skips unavailable tools. A named step must be available. If a private config exists, Dotfiles validates it and includes selected private recipes. Pass `--config PATH` to choose a different config.
 
 | Steps, in run order | Scope |
 | --- | --- |
@@ -221,7 +253,11 @@ Specify one or more step names to narrow the run. A full run skips unavailable t
 | `skills`, `rust` | Global skills and Rust toolchains |
 | `container` | Apple Container on macOS. Finish the verified package installation in Installer. |
 
-Version checks can refresh vendor caches. Steps without a check are skipped. Checks continue through errors, while updates stop at the first failure. Completed steps remain in place. Retry a failed step with a command such as `dotfiles update formulae -v`.
+### If an update fails
+
+Updates stop at the first failure. Completed steps stay in place. Read the error, fix the cause, then retry the failed step with verbose output, for example `dotfiles update formulae -v`. Run another preview to see what remains. Version checks continue through errors.
+
+Use `-q` to hide successful step labels or `-v` to see the full vendor output.
 
 ## Clean caches
 

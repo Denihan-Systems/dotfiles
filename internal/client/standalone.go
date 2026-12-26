@@ -38,7 +38,7 @@ func brewTapPresent(home string) (bool, error) {
 	return slices.Contains(strings.Fields(string(out)), "voidzero-dev/vite-plus"), nil
 }
 
-func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) {
+func (e Engine) migrations(have packagesSet, verbose, focused bool) ([]migration, error) {
 	specs, err := e.providers()
 	if err != nil {
 		return nil, err
@@ -84,10 +84,18 @@ func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) 
 				return nil, err
 			}
 		}
+		// A failed helper can leave an executable at the destination. Recheck
+		// it on standalone --apply, without running it during planning or sync.
+		verifyHelper := focused && len(spec.Install) > 0 && !m.install
 		if m.install {
 			e.Say("  ↓ Install standalone %s → ~/%s", label, spec.Path)
+			if len(spec.Install) > 0 {
+				e.Say("    Run %q", helperArgs(e.Home, spec.Install))
+			}
+		} else if verifyHelper {
+			e.Say("  · Verify %s --version", m.path)
 		} else if verbose {
-			e.Say("  ✓ %s (standalone) %s", label, m.path)
+			e.Say("  · Found %s (standalone) %s", label, m.path)
 		}
 		if !m.install && active != m.path {
 			e.Say("  ! %s is shadowed or absent from PATH. Put ~/%s first and restart your shell", spec.Command, filepath.Dir(spec.Path))
@@ -98,7 +106,7 @@ func (e Engine) migrations(have packagesSet, verbose bool) ([]migration, error) 
 		if m.untap {
 			e.Say("  ↓ Untap voidzero-dev/vite-plus after verification")
 		}
-		if m.needed() {
+		if m.needed() || verifyHelper {
 			out = append(out, m)
 		}
 	}
@@ -347,7 +355,7 @@ func (e Engine) standalone(apply bool) error {
 			return err
 		}
 	}
-	ms, err := e.migrations(have, true)
+	ms, err := e.migrations(have, true, true)
 	if err != nil {
 		return err
 	}

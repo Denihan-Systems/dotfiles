@@ -4,6 +4,66 @@
 
 All software features are optional. Use [Homebrew sync](#share-homebrew-packages) to share a package list, [standalone tools](#standalone-tools) to check or install individual executables, and [local updates](#update-installed-software) to upgrade software on one device. To upgrade Dotfiles itself, use [`dotfiles self-update`](releases.md#update-the-cli).
 
+## Use mise across devices
+
+Use `dotfiles mise` to check and apply one part of your home setup. Use a recent mise on `PATH` such as [2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18). Commands run from your home directory with `--no-hooks --no-env` and automatic installation disabled. Review incoming mise files as code before using them. Syncing the files does not run these actions.
+
+| Preview | What adding `--apply` does |
+| --- | --- |
+| `dotfiles mise tools` | Check global locks, then install missing tools with `mise install --locked` |
+| `dotfiles mise bump` | Re-resolve global versions with `mise lock --global --bump` |
+| `dotfiles mise macos` | Run the macOS defaults step for the active configuration |
+| `dotfiles mise nix-profile` | Apply only the Nix manager in `[bootstrap.packages]` |
+
+### Capture more macOS settings
+
+On the source Mac, print suggestions for selected groups or omit the groups to check all six.
+
+```sh
+dotfiles mise capture finder keyboard
+dotfiles mise capture
+```
+
+Capture reads a [fixed list of keys](../internal/maintenance/preferences.go) for the Dock, Finder, keyboard, trackpads, clock and screenshots. It prints TOML for stored values that mise does not already manage. It skips missing keys, unsupported types, arbitrary strings and entries that differ from an existing declaration. A stored value may still be an OS default. Review the choices, especially separate built-in and Bluetooth trackpad settings.
+
+1. Copy the tables and lines you want into a new private `~/.config/mise/conf.d/desktop.toml`. Keep the table headers. When adding more later, merge keys into existing tables. Redirecting capture over a file that mise already reads would truncate it before inspection.
+2. Run `dotfiles mise macos` on the source Mac. Captured values should already match. Add `".config/mise/conf.d/desktop.toml"` to `files` in your [private config](configuration.md), then review `dotfiles sync -n` before syncing.
+3. Sync on the receiving Mac. Run `dotfiles mise macos` and review **all** proposed changes before running `dotfiles mise macos --apply`. The step includes existing [power and host settings](https://mise.jdx.dev/bootstrap/macos-host.html) and any system preferences you configured. Some can require administrator privileges.
+
+Capture is a one-time export. Update the TOML to change a shared preference. Removing a line leaves its last value on each Mac. Some changes need an app relaunch. See [macOS defaults](https://mise.jdx.dev/bootstrap/macos-defaults.html) for individual dictionary entries, host scope and Dock applications.
+
+### Share locked tools, including Nix
+
+For command-line tools on Apple Silicon macOS or Linux x64, try the [experimental Nix backend](https://mise.jdx.dev/dev-tools/backends/nix.html). It uses mise's private store and works without system Nix. Choose a tool you do not already manage elsewhere. Merge the following keys into the corresponding tables in your private `~/.config/mise/config.toml`.
+
+```toml
+[settings]
+experimental = true
+
+[tools]
+"nix:jq" = "latest"
+```
+
+For two Apple Silicon Macs, resolve the new tool on one Mac and inspect the [lockfile and dependency files](https://mise.jdx.dev/dev-tools/mise-lock-reference.html#native-dependency-sidecars).
+
+```sh
+mise lock --global --platform macos-arm64 nix:jq
+mise lock --global --sidecars
+dotfiles mise tools
+```
+
+Add `".config/mise/config.toml"`, `".config/mise/mise.lock"` and the individual files in any referenced sidecar directories to `files`. Discovery skips locks. Review new paths when versions change. Preview and sync the files together, then on the receiving device run `dotfiles mise tools` and `dotfiles mise tools --apply`. The lock check runs offline. The install preview can still contact the Nix index.
+
+For a deliberate version change, preview `dotfiles mise bump` before running `dotfiles mise bump --apply` on one device. Review the lock and run `mise lock --global --sidecars` again. Update the file selection for any versioned paths that changed. Run `dotfiles update tools` to install the locked versions. Review the sync plan before sharing.
+
+When moving a tool from Homebrew, verify the replacement before uninstalling the old formula. On a second device with shared rules enabled, preview with `dotfiles sync --manual-packages -n`, then run `dotfiles sync --manual-packages` to sync the rules, locks and files while keeping Homebrew tools installed. Review outgoing changes too. One-way `pull` skips new tracking rules.
+
+Run `dotfiles mise tools` and `dotfiles mise tools --apply`. Check the executables in a new login shell before running `dotfiles sync -n` and approving Homebrew removals with `dotfiles sync`. If you haven't joined shared rules yet, add `--sync-config` to both file-only commands and review the selections before joining.
+
+If you already use a [Nix user profile](https://mise.jdx.dev/bootstrap/packages/nix.html), you can instead put `"nix:jq" = "latest"` under `[bootstrap.packages]` and use `dotfiles mise nix-profile`. This requires Nix 2.24+ with `nix-command` and `flakes`. The profile follows its Nix source. Removing a declaration leaves the package installed.
+
+For a project that already has a flake, [mise 2026.12.18](https://github.com/jdx/mise/releases/tag/v2026.12.18) also supports `mise nix lock --check` in that project. This checks the project's `flake.lock` offline, independently of the global `mise.lock`.
+
 ## Share Homebrew packages
 
 Install Homebrew on each participating device. Add `".config/workstation/software.toml"` to the existing `files` list in your [private config](configuration.md). Dotfiles calls this file the software manifest. Use `packages add` to create it and choose a first package.
@@ -76,7 +136,32 @@ Add `codex = "codex"` to your existing `[standalone]` table for automatic instal
 
 If you already installed the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), no config change is needed for updates. Put `~/.local/bin` first on `PATH`. Run `dotfiles update codex -n` to preview or `dotfiles update codex --no-cleanup` to run just `codex update`. Codex manages its own downloads during updates and may restart its background server, interrupting active work. The CLI has no read-only update check, so `--check` skips it. Normal output hides successful installer events. Use `-v` to see the raw Codex log.
 
-### Custom installers
+### Private install and update commands
+
+Define a standalone tool directly in the private config. Merge its selection into the existing `[standalone]` table. For example, suppose you have an executable helper at `~/.config/dotfiles/manage-demo` that handles installation, updates and version checks.
+
+```toml
+[standalone]
+example = "demo"
+
+[installers.example]
+command = "demo"
+install = ["~/.config/dotfiles/manage-demo", "install"]
+update_command = ["~/.config/dotfiles/manage-demo", "upgrade"]
+check_command = ["~/.config/dotfiles/manage-demo", "check"]
+path = ".local/bin/demo"
+version_prefix = "Demo "
+```
+
+Each array contains the executable followed by individual arguments. Use an absolute path or `~/` for the executable. Arguments are literal, including spaces, dollar signs and shell punctuation. The helper runs from your home directory. Keep helpers private, review their contents and use only trusted executables. Commands can run during a full sync or update. Arguments appear in previews, so keep credentials out of them.
+
+- `dotfiles standalone` shows the proposed installation. `dotfiles standalone --apply` can run the helper with a minimal environment and verifies the resulting executable with `--version`. The default destination is `~/.local/bin/<command>`. Do not combine `install` with a download URL, digest, script or installer environment.
+- `dotfiles update demo -n` previews the updater. `dotfiles update demo` runs it for the installed tool. Use the executable name when selecting a step. The updater inherits the normal maintenance environment.
+- `dotfiles update demo --check` runs the optional read-only check. Omit `check_command` when the tool lacks a read-only check.
+
+Shared tracking rules carry only the label and executable name. Each device supplies its own helper and private recipe. See [the built-in update and cleanup steps](../internal/maintenance/steps.toml) for the default order. New private tools need no Go changes or rebuild.
+
+### Self-updaters and pinned downloads
 
 You can add a tool in your private config without rebuilding Dotfiles. Pick an unused label and executable name. For a tool you already have on `PATH`, use just the following fields. Merge the selection into your existing `[standalone]` table.
 
@@ -90,7 +175,7 @@ update = ["self-update --yes"]
 check = ["self-update --check"]
 ```
 
-Run `dotfiles update demo -n` to preview. A full update includes the step while the label is selected. Each string is one invocation of `demo` with space-separated arguments. Dotfiles runs them in order without shell expansion or quoting. Only supply `check` for a command you have verified is read-only. Omit it to skip checks.
+Run `dotfiles update demo -n` to preview. A full update includes the step while the label is selected. Use either `update` or `update_command`, and either `check` or `check_command`. Each string in `update` or `check` is one invocation of `demo` with space-separated arguments. Dotfiles runs them in order without shell expansion or quoting. Only supply `check` for a command you have verified is read-only. Omit it to skip checks.
 
 For automatic installation, add these fields under the same `[installers.example]` table. Replace the URL and digest with values for a trusted, reviewed vendor script.
 
@@ -118,15 +203,15 @@ Recipes stay local when you share tracking rules. Other devices receive only the
 ```sh
 dotfiles update -n                 # Preview without running vendor commands
 dotfiles update --check            # Query supported version checks
-dotfiles update tools --no-cleanup # Upgrade global mise tools only
+dotfiles update tools              # Verify and install global locked tools
 dotfiles update                    # Run available updates, then clean caches
 ```
 
-Specify one or more step names to narrow the run. A full run skips unavailable tools. An explicitly selected step must be available. Use `-v` for full command output.
+Specify one or more step names to narrow the run. A full run skips unavailable tools. An explicitly selected step must be available. The default output labels each successful step and highlights changes and warnings. It suppresses progress bars and repeated messages. On failure it also shows the last few lines of context. Use `-q` to hide successful step labels or `-v` for full vendor output.
 
 | Steps, in run order | Scope |
 | --- | --- |
-| `mise`, `tools` | mise itself and global mise tools. Both use a zero minimum release age. Global upgrades skip pruning. |
+| `mise`, `tools` | Update mise itself, then check the global lock and install missing locked tools. Use `dotfiles mise bump` to preview new versions. |
 | `brew`, `formulae`, `casks` | Homebrew metadata and installed formulae and casks |
 | `search` | Separate greedy upgrade for the Search cask |
 | `vp` | Standalone Vite+, shims, Node LTS, Bun, and global packages |
@@ -140,7 +225,7 @@ Version checks can refresh vendor caches. Steps without a check are skipped. Che
 
 ## Clean caches
 
-Successful updates, including targeted updates, run **all available cleanup steps** unless you pass `--no-cleanup`. Cleanup can remove older Homebrew versions and cause future downloads.
+A successful full update runs all available cleanup steps unless you pass `--no-cleanup`. Targeted updates skip cache cleanup by default. Add `--cleanup` to run all available cleanup steps after a targeted update. Cleanup can remove older Homebrew versions and cause future downloads.
 
 - `dotfiles cleanup` previews the steps for mise, Homebrew, Bun, uv, and npm.
 - `dotfiles cleanup --apply` runs them. Select a single step with `dotfiles cleanup uv --apply`.

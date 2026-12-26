@@ -87,7 +87,7 @@ func TestProviderClaims(t *testing.T) {
 	a, _, _ := brewPair(t)
 	a.Standalone = map[string]string{"proton-pass-cli": "pass-cli", "laravel": "laravel", "mise": "mise"}
 	have := packagesSet{"formula protonpass/tap/pass-cli": true, "formula laravel/tap/laravel-cli": true, "formula mise": true, "cask proton-pass": true}
-	plan, err := a.migrations(have, false)
+	plan, err := a.migrations(have, false, false)
 	must(t, err)
 	if len(plan) != 3 {
 		t.Fatal(plan)

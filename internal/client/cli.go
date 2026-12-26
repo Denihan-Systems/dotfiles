@@ -18,7 +18,7 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.10.0"
+const version = "2.11.0"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
 const help = `Dotfiles  ·  Encrypted configuration sync
@@ -42,9 +42,10 @@ Sync and recovery
   daemon               Publish local changes until stopped (--interval 30s)
 
 Software
+  mise                 Preview locked tools, Nix profiles or macOS settings and capture preferences
   packages             List, add, remove or install selected Homebrew packages
   standalone           List --catalog, check standalone tools or repair with --apply
-  update [STEP ...]    Run updates and clean caches without prompting (-n to preview)
+  update [STEP ...]    Run updates without prompting (-n to preview, -v for full output)
   cleanup              Preview cache cleanup (--apply to run)
   purge                Preview project artifacts with Mole
 
@@ -95,6 +96,8 @@ func Run(args []string) error {
 		return err
 	}
 	switch command {
+	case "mise":
+		return maintenance.Mise(home, args)
 	case "update", "cleanup":
 		return maintenance.Run(home, command, args, vendorRelease, loadUpdaters)
 	case "purge":

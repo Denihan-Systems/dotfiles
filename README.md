@@ -47,7 +47,7 @@ Back up your private config securely. It contains the key needed to decrypt your
 | [Getting started](docs/getting-started.md) | Install a release, enroll, and sync two devices |
 | [Configuration](docs/configuration.md) | Select files and settings, share tracking rules, and enable signing |
 | [Sync and recovery](docs/sync.md) | Read a plan, resolve conflicts, restore files, and troubleshoot errors |
-| [Software](docs/software.md) | Share Homebrew packages, manage standalone tools, and run local updates |
+| [Software](docs/software.md) | Capture macOS settings, install locked mise and Nix tools, and manage Homebrew and standalone software |
 | [Server administration](docs/server.md) | Deploy the server, manage accounts, and back up histories |
 | [CLI releases](docs/releases.md) | Update the CLI or publish a signed bundle for your server |
 | [Development](docs/development.md) | Build both programs and run isolated tests |

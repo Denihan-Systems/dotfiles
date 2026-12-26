@@ -169,3 +169,83 @@ func TestInvalidLocalRecipes(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateHelperCommands(t *testing.T) {
+	a := Engine{Home: t.TempDir()}
+	t.Setenv("HOME", a.Home)
+	t.Setenv("PATH", filepath.Join(a.Home, "bin"))
+	t.Setenv("PRIVATE_SENTINEL", "not for installers")
+	put(t, a, "bin/demo", "#!/bin/sh\nexit 91\n")
+	must(t, os.Chmod(filepath.Join(a.Home, "bin/demo"), 0700))
+	put(t, a, ".config/dotfiles/demo helper", `#!/bin/sh
+set -eu
+test . -ef "$HOME"
+test "$2" = 'literal $HOME; echo injected'
+echo "$1" >> "$HOME/calls"
+if [ "$1" = install ]; then
+  test -z "${PRIVATE_SENTINEL:-}"
+  printf '#!/bin/sh\necho "Demo 1.0"\n' > "$HOME/.local/bin/demo"
+  chmod +x "$HOME/.local/bin/demo"
+fi
+`)
+	must(t, os.Chmod(filepath.Join(a.Home, ".config/dotfiles/demo helper"), 0700))
+	put(t, a, ".config/dotfiles/config.toml", fmt.Sprintf(`endpoint = "https://example.org"
+key = %q
+[standalone]
+example = "demo"
+[installers.example]
+command = "demo"
+version_prefix = "Demo "
+install = ["~/.config/dotfiles/demo helper", "install", "literal $HOME; echo injected"]
+update_command = ["~/.config/dotfiles/demo helper", "upgrade", "literal $HOME; echo injected"]
+check_command = ["~/.config/dotfiles/demo helper", "check", "literal $HOME; echo injected"]
+`, generateKey()))
+	c, err := loadConfig(filepath.Join(a.Home, ".config/dotfiles/config.toml"))
+	must(t, err)
+	rules, err := json.Marshal(c.rules())
+	must(t, err)
+	if strings.Contains(string(rules), "helper") || strings.Contains(string(rules), "injected") {
+		t.Fatal("shared private helper")
+	}
+	out, err := captureMaintenance(t, "standalone")
+	must(t, err)
+	if !strings.Contains(out, "demo helper") {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(filepath.Join(a.Home, "calls")); !os.IsNotExist(err) {
+		t.Fatal("preview executed helper")
+	}
+	for range 2 {
+		must(t, Run([]string{"standalone", "--apply", "--yes"}))
+	}
+	out, err = captureMaintenance(t, "update", "demo", "-n")
+	must(t, err)
+	if !strings.Contains(out, "demo helper") || strings.Contains(out, "Clean caches") {
+		t.Fatal(out)
+	}
+	expect(t, a, "calls", "install\n")
+	must(t, Run([]string{"update", "demo", "--check"}))
+	must(t, Run([]string{"update", "demo"}))
+	expect(t, a, "calls", "install\ncheck\nupgrade\n")
+	must(t, os.WriteFile(filepath.Join(a.Home, ".local/bin/demo"), []byte("#!/bin/sh\necho Wrong\n"), 0700))
+	must(t, Run([]string{"standalone"}))
+	fails(t, Run([]string{"standalone", "--apply", "--yes"}), "cannot verify")
+	expect(t, a, "calls", "install\ncheck\nupgrade\n")
+}
+
+func TestInvalidHelperCommands(t *testing.T) {
+	for _, x := range []Installer{
+		{Command: "demo", Install: []string{}},
+		{Command: "demo", Install: []string{"relative", "install"}},
+		{Command: "demo", Install: []string{"~/../bin/helper"}},
+		{Command: "demo", Install: []string{"~/bin/helper"}, URL: "https://example.org/installer"},
+		{Command: "demo", Install: []string{"/bin/helper", "new\nline"}},
+		{Command: "demo", UpdateCommand: []string{"/bin/helper"}, Update: []string{"upgrade"}},
+		{Command: "demo", CheckCommand: []string{"/bin/helper"}},
+		{Command: "demo", UpdateCommand: []string{"/bin/helper"}, CheckCommand: []string{"/bin/helper"}, Check: []string{"check"}},
+	} {
+		if x.validate("demo") == nil {
+			t.Errorf("accepted %+v", x)
+		}
+	}
+}

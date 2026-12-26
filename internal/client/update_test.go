@@ -36,7 +36,7 @@ func TestMaintenancePlan(t *testing.T) {
 	home := fakeTools(t)
 	out, err := captureMaintenance(t, "update", "tools", "-n")
 	must(t, err)
-	if !strings.Contains(out, "mise upgrade") || !strings.Contains(out, "Clean caches") {
+	if !strings.Contains(out, "install --locked") || strings.Contains(out, "Clean caches") {
 		t.Fatal(out)
 	}
 	must(t, Run([]string{"update", "-n"}))
@@ -49,7 +49,8 @@ func TestMaintenancePlan(t *testing.T) {
 		t.Fatal("preview or invalid invocation ran a command")
 	}
 	must(t, Run([]string{"update", "pass-cli", "tools", "-y", "vp", "--no-cleanup"}))
-	expect(t, Engine{Home: home}, "calls", `mise upgrade --global --minimum-release-age 0s --no-prune
+	expect(t, Engine{Home: home}, "calls", `mise --no-hooks --no-env lock --global --check
+mise --no-hooks --no-env install --locked
 vp upgrade
 vp env setup
 vp env install lts
@@ -62,7 +63,7 @@ func TestFullUpdate(t *testing.T) {
 	home := fakeTools(t)
 	out, err := captureMaintenance(t, "update")
 	must(t, err)
-	if strings.TrimSpace(out) != "✓ Update complete · cache cleanup complete" {
+	if !strings.Contains(out, "✓ tools") || !strings.HasSuffix(strings.TrimSpace(out), "✓ Update complete · cache cleanup complete") {
 		t.Fatal(out)
 	}
 	b, err := os.ReadFile(filepath.Join(home, "calls"))
@@ -95,19 +96,25 @@ func TestTargetedCleanup(t *testing.T) {
 	for _, args := range [][]string{{"update", "tools"}, {"update", "tools", "--cleanup", "--yes"}} {
 		home := fakeTools(t)
 		must(t, Run(args))
-		expect(t, Engine{Home: home}, "calls", `mise upgrade --global --minimum-release-age 0s --no-prune
-mise cache prune
+		want := `mise --no-hooks --no-env lock --global --check
+mise --no-hooks --no-env install --locked
+`
+		if len(args) > 2 {
+			want += `mise cache prune
 brew cleanup
 bun pm cache rm
 uv cache prune
 npm cache verify
-`)
+`
+		}
+		expect(t, Engine{Home: home}, "calls", want)
 	}
 }
 
 func TestUpdateOutput(t *testing.T) {
 	home := fakeTools(t)
 	must(t, os.WriteFile(filepath.Join(home, "bin", "mise"), []byte(`#!/bin/sh
+if [ "$3" = lock ]; then exit 0; fi
 echo "routine stdout"
 printf 'downloading 20%%\rdownloading 80%%\r\n' >&2
 echo "pkg 1.0 -> 2.0"
@@ -121,12 +128,12 @@ fi
 `), 0700))
 	out, err := captureMaintenance(t, "update", "tools", "--no-cleanup")
 	must(t, err)
-	if strings.TrimSpace(out) != "tools · Warning: restart needed\n  tools · pkg 1.0 -> 2.0\n  ✓ Update complete" {
+	if strings.TrimSpace(out) != "tools · Warning: restart needed\n  tools · pkg 1.0 -> 2.0\n  ✓ tools\n  ✓ Update complete" {
 		t.Fatal(out)
 	}
 	out, err = captureMaintenance(t, "update", "tools", "-v", "--no-cleanup")
 	must(t, err)
-	for _, want := range []string{"mise upgrade", "routine stdout", "downloading 20%"} {
+	for _, want := range []string{"install --locked", "routine stdout", "downloading 20%"} {
 		if !strings.Contains(out, want) {
 			t.Fatal(out)
 		}
@@ -142,7 +149,7 @@ fi
 func TestCleanupFailure(t *testing.T) {
 	fakeTools(t)
 	t.Setenv("FAIL", "uv")
-	out, err := captureMaintenance(t, "update", "tools")
+	out, err := captureMaintenance(t, "update", "tools", "--cleanup")
 	fails(t, err, "updates succeeded. Retry dotfiles cleanup uv --apply -v")
 	if strings.Contains(out, "cleanup complete") {
 		t.Fatal(out)
@@ -155,7 +162,7 @@ func TestCurrentReleaseQuiet(t *testing.T) {
 	mockDownload(t, "https://api.github.com/repos/laravel/cli-releases/releases/latest", `{"tag_name":"v1.2.3"}`)
 	out, err := captureMaintenance(t, "update", "laravel", "--no-cleanup")
 	must(t, err)
-	if strings.TrimSpace(out) != "✓ Update complete" {
+	if strings.TrimSpace(out) != "✓ laravel\n  ✓ Update complete" {
 		t.Fatal(out)
 	}
 	out, err = captureMaintenance(t, "update", "laravel", "--check")
@@ -182,7 +189,8 @@ func TestUpdateFailure(t *testing.T) {
 func TestReadOnlyChecks(t *testing.T) {
 	home := fakeTools(t)
 	must(t, Run([]string{"update", "vp", "tools", "pass-cli", "--check"}))
-	expect(t, Engine{Home: home}, "calls", `mise upgrade --global --minimum-release-age 0s --no-prune --dry-run
+	expect(t, Engine{Home: home}, "calls", `mise --no-hooks --no-env lock --global --check
+mise --no-hooks --no-env install --locked --dry-run
 vp upgrade --check
 vp outdated --global --format json
 `)
@@ -244,7 +252,7 @@ fi
 `), 0700))
 	out, err := captureMaintenance(t, "update", "codex")
 	must(t, err)
-	if strings.TrimSpace(out) != "✓ Update complete · cache cleanup complete" {
+	if strings.TrimSpace(out) != "✓ codex (standalone)\n  ✓ Update complete" {
 		t.Fatal(out)
 	}
 	out, err = captureMaintenance(t, "update", "codex", "-v")
@@ -258,4 +266,22 @@ fi
 	if !strings.Contains(out, "offline") || !strings.Contains(out, "Warning: retry later") || strings.Contains(out, "succeeded") {
 		t.Fatal(out)
 	}
+}
+
+func TestUpdateCheckOutputAndScope(t *testing.T) {
+	home := fakeTools(t)
+	must(t, os.WriteFile(filepath.Join(home, "bin", "brew"), []byte(`#!/bin/sh
+printf 'downloading 75%%\r\033[32mtool (1.0) < 2.0\033[0m\n'
+`), 0700))
+	out, err := captureMaintenance(t, "update", "formulae", "--check")
+	must(t, err)
+	if !strings.Contains(out, "formulae · tool (1.0) < 2.0") || strings.ContainsAny(out, "\x1b\r") || strings.Contains(out, "downloading") || strings.Contains(out, "brew outdated") {
+		t.Fatal(out)
+	}
+	out, err = captureMaintenance(t, "update", "formulae", "-q")
+	must(t, err)
+	if strings.Contains(out, "✓ formulae") || strings.Contains(out, "cache cleanup") {
+		t.Fatal(out)
+	}
+	fails(t, Run([]string{"update", "-q", "-v"}), "incompatible")
 }

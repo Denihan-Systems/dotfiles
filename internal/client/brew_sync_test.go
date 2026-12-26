@@ -30,7 +30,13 @@ install|uninstall)
   test ! -f fail
   test "$HOMEBREW_NO_AUTOREMOVE" = 1
   if [ "$1" = install ]; then echo "$3" >> "$file"
-  else /usr/bin/grep -vxF "$3" "$file" > new || :; /bin/mv new "$file"; fi;;
+  else
+    shift 2
+    for name in "$@"; do
+      /usr/bin/grep -vxF "$name" "$file" > new || :
+      /bin/mv new "$file"
+    done
+  fi;;
 *) exit 3;;
 esac
 `)
@@ -45,6 +51,51 @@ esac
 	must(t, b.run())
 	return a, b, store
 }
+func TestBrewToMiseSharedRules(t *testing.T) {
+	a, b, store := brewPair(t)
+	const config = ".config/dotfiles/config.toml"
+	const tools = ".config/mise/config.toml"
+	const lock = ".config/mise/mise.lock"
+	const before = "tree-sitter-cli\nzig\nzls\n"
+	configure := func(e *Engine, extra string) {
+		e.Path = filepath.Join(e.Home, config)
+		put(t, *e, config, fmt.Sprintf("endpoint=%q\nkey=%q\nsync_config=true\nfiles=[%q%s]\n", e.Endpoint, e.Key, software, extra))
+		var err error
+		e.Config, err = loadConfig(e.Path)
+		must(t, err)
+	}
+	configure(&a, "")
+	configure(&b, "")
+	put(t, a, "formula", before)
+	must(t, a.run())
+	must(t, b.run())
+	expect(t, b, "formula", before)
+	configure(&a, fmt.Sprintf(",%q,%q", tools, lock))
+	put(t, a, tools, "[tools]\nzig='latest'\n'aqua:zls'='latest'\n")
+	put(t, a, lock, "version = 1\n")
+	put(t, a, "formula", "tree-sitter-cli\n")
+	must(t, a.run())
+	head := store.head()
+	fails(t, b.run(), "sync --manual-packages")
+	expect(t, b, "formula", before)
+	b.Manual = true
+	must(t, b.run())
+	expect(t, b, "formula", before)
+	expect(t, b, lock, "version = 1\n")
+	var err error
+	b.Config, err = loadConfig(b.Path)
+	must(t, err)
+	b.Manual = false
+	must(t, b.run())
+	must(t, b.run())
+	expect(t, b, "formula", "tree-sitter-cli\n")
+	expect(t, b, "calls", "install --formula zig\ninstall --formula zls\nuninstall --formula zig zls\n")
+	if store.head() != head {
+		t.Fatal("receiver republished the migration")
+	}
+	fails(t, checkMiseHandoff("[tools]\n'nix:btop'='latest'", []string{"btop"}), "sync --manual-packages")
+}
+
 func TestBrewSync(t *testing.T) {
 	a, b, store := brewPair(t)
 	put(t, a, "formula", "user/tap/demo\n")

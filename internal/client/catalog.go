@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/Denihan-Systems/dotfiles/internal/maintenance"
@@ -20,6 +21,9 @@ import (
 // and arguments must come from the bundled catalog or the private config.
 type Installer struct {
 	Command       string   `toml:"command"`
+	Install       []string `toml:"install,omitempty"`
+	UpdateCommand []string `toml:"update_command,omitempty"`
+	CheckCommand  []string `toml:"check_command,omitempty"`
 	URL           string   `toml:"url"`
 	SHA256        string   `toml:"sha256"`
 	Script        string   `toml:"script"`
@@ -72,7 +76,43 @@ var safeCommand = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]*$`).MatchStrin
 var installerFlag = regexp.MustCompile(`^[A-Z][A-Z0-9]*_[A-Z0-9_]+=[A-Za-z0-9_.+-]+$`).MatchString
 var safeAction = regexp.MustCompile(`^[a-zA-Z0-9_+./@=:-]+( [a-zA-Z0-9_+./@=:-]+)*$`).MatchString
 
+// Helpers are explicitly selected in the private config. Never resolve
+// their executable through the current project or the caller's PATH.
+func helperArgs(home string, args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	argv := slices.Clone(args)
+	if rel, ok := strings.CutPrefix(argv[0], "~/"); ok {
+		argv[0] = filepath.Join(home, rel)
+	}
+	return argv
+}
+
+func (x Installer) hasUpdate() bool { return len(x.Update) > 0 || len(x.UpdateCommand) > 0 }
+func (x Installer) managed() bool   { return x.URL != "" || len(x.Install) > 0 }
+
 func (x Installer) validate(label string) error {
+	for _, argv := range [][]string{x.Install, x.UpdateCommand, x.CheckCommand} {
+		if argv == nil {
+			continue
+		}
+		if len(argv) == 0 || !(filepath.IsAbs(argv[0]) || strings.HasPrefix(argv[0], "~/") && filepath.IsLocal(argv[0][2:])) || filepath.Clean(argv[0]) != argv[0] {
+			return fmt.Errorf("%s: helper must start with an absolute executable path or ~/", label)
+		}
+		for _, arg := range argv {
+			if strings.IndexFunc(arg, unicode.IsControl) >= 0 {
+				return fmt.Errorf("invalid helper argument for %s", label)
+			}
+		}
+	}
+	if len(x.Install) > 0 && (x.Script != "" || x.URL != "" || x.SHA256 != "" || len(x.Env) > 0) {
+		return fmt.Errorf("%s: choose either install or a pinned download", label)
+	}
+	if len(x.Update) > 0 && len(x.UpdateCommand) > 0 || len(x.Check) > 0 && len(x.CheckCommand) > 0 {
+		return fmt.Errorf("duplicate update or check definition for %s", label)
+	}
+
 	if !safeCommand(x.Command) {
 		return fmt.Errorf("invalid command for %s", label)
 	}
@@ -81,7 +121,7 @@ func (x Installer) validate(label string) error {
 			return fmt.Errorf("invalid arguments for %s. Use space-separated arguments without shell syntax", label)
 		}
 	}
-	if len(x.Check) > 0 && len(x.Update) == 0 {
+	if (len(x.Check) > 0 || len(x.CheckCommand) > 0) && !x.hasUpdate() {
 		return fmt.Errorf("check requires update for %s", label)
 	}
 	for _, v := range x.Env {
@@ -89,15 +129,17 @@ func (x Installer) validate(label string) error {
 			return fmt.Errorf("invalid installer environment for %s", label)
 		}
 	}
-	if x.URL == "" && x.SHA256 == "" && x.Script == "" && x.Path == "" && x.VersionPrefix == "" && len(x.Brew) == 0 && len(x.Update) > 0 {
+	if !x.managed() && x.SHA256 == "" && x.Script == "" && x.Path == "" && x.VersionPrefix == "" && len(x.Brew) == 0 && x.hasUpdate() {
 		return nil // Update an already installed tool on PATH.
 	}
-	u, err := url.Parse(x.URL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !validKey(x.SHA256) {
-		return fmt.Errorf("invalid local installer for %s. Supply an HTTPS URL and SHA-256", label)
-	}
-	if x.Script != "" && x.Script != "sh" && x.Script != "bash" {
-		return fmt.Errorf("invalid script for %s. Choose sh or bash", label)
+	if len(x.Install) == 0 {
+		u, err := url.Parse(x.URL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !validKey(x.SHA256) {
+			return fmt.Errorf("invalid local installer for %s. Supply an HTTPS URL and SHA-256", label)
+		}
+		if x.Script != "" && x.Script != "sh" && x.Script != "bash" {
+			return fmt.Errorf("invalid script for %s. Choose sh or bash", label)
+		}
 	}
 	if x.Path != "" && (!validPath(x.Path) || strings.Contains(x.Path, ":") || filepath.Base(x.Path) != x.Command || filepath.Base(filepath.Dir(x.Path)) != "bin") {
 		return fmt.Errorf("invalid path for %s. Use a home-relative path ending in bin/%s", label, x.Command)
@@ -112,15 +154,19 @@ func (p Installer) installPath() string {
 	return filepath.Join(".local/bin", p.Command)
 }
 
-func (p Installer) updater() maintenance.Updater {
-	return maintenance.Updater{Command: p.Command, Update: p.Update, Check: p.Check}
+func (p Installer) updater(home string) maintenance.Updater {
+	return maintenance.Updater{
+		Command: p.Command, Update: p.Update, Check: p.Check,
+		UpdateCommand: helperArgs(home, p.UpdateCommand),
+		CheckCommand:  helperArgs(home, p.CheckCommand),
+	}
 }
 
 func loadUpdaters(home, path string) ([]maintenance.Updater, error) {
 	var list []maintenance.Updater
 	for _, p := range catalog {
-		if len(p.Update) > 0 {
-			list = append(list, p.updater())
+		if p.hasUpdate() {
+			list = append(list, p.updater(home))
 		}
 	}
 	if path == "" {
@@ -134,11 +180,11 @@ func loadUpdaters(home, path string) ([]maintenance.Updater, error) {
 		return nil, err
 	}
 	for _, label := range slices.Sorted(maps.Keys(c.Standalone)) {
-		if x, ok := c.Installers[label]; ok && len(x.Update) > 0 {
-			u := x.updater()
-			// A custom download must update exactly the managed executable,
+		if x, ok := c.Installers[label]; ok && x.hasUpdate() {
+			u := x.updater(home)
+			// A managed installer must update exactly the managed executable,
 			// even when another program with the same name shadows it.
-			if x.URL != "" {
+			if x.managed() {
 				u.Path = filepath.Join(home, x.installPath())
 			}
 			list = append(list, u)
@@ -165,11 +211,11 @@ func (c Config) providers() (map[string]provider, error) {
 			if err := x.validate(label); err != nil {
 				return nil, err
 			}
-			if len(x.Update) > 0 && (maintenance.ReservedStep(x.Command) || slices.ContainsFunc(catalog, func(p provider) bool { return p.Command == x.Command })) {
+			if x.hasUpdate() && (maintenance.ReservedStep(x.Command) || slices.ContainsFunc(catalog, func(p provider) bool { return p.Command == x.Command })) {
 				return nil, fmt.Errorf("reserved update step %q", x.Command)
 			}
 			spec.Installer = x
-			if spec.URL != "" {
+			if spec.managed() {
 				spec.Path = x.installPath()
 			}
 		}

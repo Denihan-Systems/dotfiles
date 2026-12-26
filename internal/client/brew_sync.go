@@ -146,7 +146,7 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 		}
 	}
 	bp.before = have
-	bp.migrations, err = e.migrations(have, e.Verbose)
+	bp.migrations, err = e.migrations(have, e.Verbose, false)
 	if err != nil {
 		return bp, err
 	}
@@ -239,6 +239,8 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 	}
 	bp.recheck = len(candidates) > 0
 	bp.next = &brewState{Shared: target, Installed: desired}
+	var removals []string
+	removeAt := -1
 	for _, id := range changes(have, desired) {
 		kind, name, _ := strings.Cut(id, " ")
 		if (kind != "formula" && kind != "cask") || !packageName(name) {
@@ -251,9 +253,48 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 		if !reserved[id] {
 			e.Say("  ↓ Homebrew will %s %s", op, id)
 		}
+		// Homebrew checks dependents against the whole uninstall request.
+		// Removing zig on its own, for example, fails while zls is installed.
+		if kind == "formula" && !desired[id] {
+			if removeAt < 0 {
+				removeAt = len(bp.actions)
+			}
+			removals = append(removals, name)
+			continue
+		}
 		bp.actions = append(bp.actions, op+" --"+id)
 	}
+	if len(removals) > 0 {
+		if config, ok := p.write[".config/mise/config.toml"]; ok {
+			if err := checkMiseHandoff(config, removals); err != nil {
+				return bp, err
+			}
+		}
+		bp.actions = slices.Insert(bp.actions, removeAt, "uninstall --formula "+strings.Join(removals, " "))
+	}
 	return bp, nil
+}
+
+func checkMiseHandoff(config string, removals []string) error {
+	var incoming struct{ Tools map[string]any }
+	if _, err := toml.Decode(config, &incoming); err != nil {
+		return fmt.Errorf("cannot check incoming mise config before Homebrew removals: %w", err)
+	}
+	tools := make(map[string]bool)
+	for tool := range incoming.Tools {
+		_, name, qualified := strings.Cut(tool, ":")
+		if !qualified {
+			name = tool
+		}
+		tools[name] = true
+	}
+	for _, name := range removals {
+		name = name[strings.LastIndex(name, "/")+1:]
+		if tools[name] {
+			return fmt.Errorf("%s is moving from Homebrew to mise. Run dotfiles sync --manual-packages first, then dotfiles mise tools --apply and verify the replacement before retrying sync", name)
+		}
+	}
+	return nil
 }
 func (bp brewPlan) check(home string) error {
 	if bp.before == nil || (!bp.recheck && len(bp.actions)+len(bp.migrations) == 0) {

@@ -102,6 +102,9 @@ func (e Engine) installStandalone(m migration) error {
 	if err = independentDir(e.Home, dir); err != nil {
 		return err
 	}
+	if argv := helperArgs(e.Home, m.spec.Install); len(argv) > 0 {
+		return runVendor(e.Home, argv[0], argv[1:], nil, nil)
+	}
 	if m.spec.Script != "" {
 		data, err := fetchVerified(m.spec.URL, m.spec.SHA256, 1<<20, m.label+" installer")
 		if err != nil {

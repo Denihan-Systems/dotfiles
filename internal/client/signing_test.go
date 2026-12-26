@@ -1,9 +1,11 @@
 package client
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,4 +42,37 @@ func TestSignedRoundTrip(t *testing.T) {
 	must(t, err)
 	_, err = a.open(unsigned)
 	fails(t, err, "unsigned")
+}
+
+// CI passes the absolute build directory. The throwaway signature and key
+// never enter the directory uploaded as release assets.
+func TestBuiltRelease(t *testing.T) {
+	dir := os.Getenv("DOTFILES_TEST_BUILD_DIR")
+	if dir == "" {
+		t.Skip("run after the four-platform build")
+	}
+	if !filepath.IsAbs(dir) {
+		t.Fatal("expected an absolute build directory")
+	}
+	work := t.TempDir()
+	sig := testSigning(t)
+	for _, name := range []string{"dotfiles-darwin-arm64", "dotfiles-darwin-amd64", "dotfiles-linux-arm64", "dotfiles-linux-amd64", "SHA256SUMS"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		must(t, err)
+		must(t, os.WriteFile(filepath.Join(work, name), b, 0600))
+	}
+	put(t, Engine{Home: work}, "test.toml", fmt.Sprintf("endpoint='https://example.test'\nkey='%s'\nrelease_public_key=%q\n", generateKey(), sig.PublicKey))
+	cmd := exec.Command(filepath.Join(dir, "dotfiles-"+runtime.GOOS+"-"+runtime.GOARCH), "sign-release", "--config", filepath.Join(work, "test.toml"), "--dir", work)
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "HOME="+work)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	raw, err := os.ReadFile(filepath.Join(work, "release.json"))
+	must(t, err)
+	m, err := (Config{ReleasePublicKey: sig.PublicKey}).verifyRelease(raw)
+	must(t, err)
+	if m.Version != version || len(m.Hashes) != 4 {
+		t.Fatal("wrong release")
+	}
 }

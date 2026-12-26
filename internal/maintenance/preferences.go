@@ -44,7 +44,7 @@ func capturePreferences(home string, groups []string, out io.Writer) error {
 			return fmt.Errorf("unknown preference group %q. See dotfiles help mise", name)
 		}
 	}
-	data, err := miseCommand(home, "bootstrap macos defaults status --json").Output()
+	data, err := MiseCommand(home, "bootstrap macos defaults status --json").Output()
 	if err != nil {
 		return fmt.Errorf("read mise macOS preferences: %w", err)
 	}

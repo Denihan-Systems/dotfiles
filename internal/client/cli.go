@@ -18,7 +18,7 @@ import (
 	"github.com/Denihan-Systems/dotfiles/internal/terminal"
 )
 
-const version = "2.12.0"
+const version = "3.0.0"
 const commandPath = "github.com/Denihan-Systems/dotfiles/cmd/dotfiles"
 
 const help = `Dotfiles  ·  Encrypted configuration sync
@@ -41,7 +41,14 @@ Sync and recovery
   restore [latest|N]   Recover missing files or stage an older revision locally
   daemon               Publish local changes until stopped (--interval 30s)
 
+Workstation
+  host [NAME]          Show or bind this machine to a declared host
+  plan                 Inspect local drift (--host NAME, --evaluate)
+  apply                Apply and verify the bound workstation
+  rollback             Restore the previous nix-darwin generation
+
 Software
+  catalog [FILTER]     Search bundled and private recipes and selections
   mise                 Preview locked tools, Nix profiles or macOS settings and capture preferences
   packages             List, add, remove or install selected Homebrew packages
   standalone           List --catalog, check standalone tools or repair with --apply
@@ -96,8 +103,17 @@ func Run(args []string) error {
 		return err
 	}
 	switch command {
+	case "plan", "apply", "host", "rollback":
+		return workstationCommand(home, command, args)
 	case "mise":
-		return maintenance.Mise(home, args)
+		var inputs miseInputs
+		if len(args) == 2 && args[0] == "tools" && args[1] == "--apply" {
+			inputs, err = readMiseInputs(home, nil)
+			if err != nil {
+				return err
+			}
+		}
+		return maintenance.Mise(home, args, func() error { return (machine{home: home, mise: inputs}).recordMise() })
 	case "update", "cleanup":
 		return bundled.Maintenance.Run(home, command, args, bundled.vendorRelease, bundled.loadUpdaters)
 	case "purge":
@@ -116,7 +132,8 @@ func Run(args []string) error {
 	var endpoint, dir, resource, output string
 	var revision int
 	var prune, merge, repair, check, listCatalog bool
-	var minimum string
+	var minimum, search string
+	var effective bool
 	var interval time.Duration
 	var limit int
 	switch command {
@@ -136,7 +153,12 @@ func Run(args []string) error {
 		flags.StringVar(&minimum, "minimum", "2.3.1", "oldest supported client")
 	case "history":
 		flags.IntVar(&limit, "limit", 10, "maximum revisions to print")
-	case "standalone":
+	case "catalog", "standalone":
+		flags.StringVar(&search, "search", "", "filter the effective catalog")
+		if command == "catalog" {
+			break
+		}
+		flags.BoolVar(&effective, "effective", false, "include private recipes and selections with --catalog")
 		flags.BoolVar(&listCatalog, "catalog", false, "list supported standalone tools without loading a config")
 		flags.BoolVar(&repair, "apply", false, "install and verify replacements before removing matching Homebrew packages")
 		flags.BoolVar(&opt.Yes, "yes", false, "approve the repair plan (requires --apply)")
@@ -219,12 +241,23 @@ func Run(args []string) error {
 	}
 	if command == "restore" && flags.NArg() == 1 && opt.Restore == "latest" {
 		opt.Restore = flags.Arg(0)
+	} else if command == "catalog" && flags.NArg() == 1 && search == "" {
+		search = flags.Arg(0)
 	} else if command != "packages" && flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if command == "catalog" {
+		return showEffective(home, *path, search)
+	}
+	if (effective || search != "") && !listCatalog {
+		return errors.New("use --catalog with --effective or --search")
 	}
 	if listCatalog {
 		if repair || opt.Yes {
 			return errors.New("--catalog cannot be combined with --apply or --yes")
+		}
+		if effective || search != "" {
+			return showEffective(home, *path, search)
 		}
 		bundled.showCatalog()
 		return nil
@@ -236,6 +269,10 @@ func Run(args []string) error {
 		return migrate(home, *path, opt, prune, terminal.Say, confirm)
 	}
 	c, err := readConfig(*path, command == "self-update")
+	if command == "standalone" && os.IsNotExist(err) && *path == filepath.Join(home, syncConfig) {
+		*path = ""
+		err = nil
+	}
 	if err != nil {
 		return err
 	}
@@ -245,6 +282,26 @@ func Run(args []string) error {
 	}
 	terminal.Say("Dotfiles  ·  %s", command)
 	e := Engine{Config: c, Home: home, Path: *path, Options: opt, Say: terminal.Say, Confirm: confirm}
+	switch command {
+	case "standalone", "packages", "sync", "diff", "status", "doctor":
+		host, err := boundHost(home)
+		if err != nil {
+			return err
+		}
+		if host != "" {
+			e.Manual = true
+			if command == "standalone" || command == "packages" {
+				return errors.New("workstation owns software on this host. Use dotfiles plan or dotfiles apply")
+			}
+		}
+		if !e.Manual && !e.ManualPackages || command == "standalone" || command == "packages" {
+			local, err := readCatalog(home)
+			if err != nil {
+				return err
+			}
+			e.catalog = &local
+		}
+	}
 	switch command {
 	case "sign-release":
 		return c.signRelease(dir, minimum)
@@ -333,7 +390,9 @@ func Run(args []string) error {
 			return err
 		}
 		terminal.Say("  Received %d · published %d · applied %d", s.Received, s.Published, s.Applied)
-		if err = e.packages(nil); err != nil {
+		if e.Manual {
+			terminal.Say("  Software · check separately with dotfiles plan")
+		} else if err = e.packages(nil); err != nil {
 			terminal.Say("  ! %v", err)
 		}
 		e.Manual = true

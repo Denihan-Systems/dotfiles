@@ -4,6 +4,8 @@
 
 Run `dotfiles sync -n` on any [configured device](getting-started.md) to preview the plan. An up arrow (`↑`) marks a local change to publish. A down arrow (`↓`) marks an incoming change. Check the paths and any software actions, then run `dotfiles sync` and type `y` to apply the plan.
 
+On a [bound workstation](workstations.md), sync always skips package changes. Use `dotfiles plan` and `dotfiles apply` to manage that device separately.
+
 ## Choose a command
 
 | Command | Effect |

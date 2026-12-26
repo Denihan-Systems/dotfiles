@@ -65,12 +65,14 @@ func (r release) asset(name string, data []byte) error {
 }
 
 func (c softwareCatalog) vendorRelease(home, name string, check, verbose bool) error {
+	exe := name
+	name = filepath.Base(exe)
 	source := c.GitHub[name]
 	if source == nil || source.VersionPrefix == "" {
 		return fmt.Errorf("missing release definition for %s", name)
 	}
 	repo, prefix := source.Repo, source.VersionPrefix
-	cmd := exec.Command(name, "--version")
+	cmd := exec.Command(exe, "--version")
 	cmd.Dir = home
 	b, err := cmd.Output()
 	if err != nil {
@@ -121,7 +123,7 @@ func (c softwareCatalog) vendorRelease(home, name string, check, verbose bool) e
 	if err = terminal.RunCommand(cmd, name, verbose); err != nil {
 		return err
 	}
-	cmd = exec.Command(name, "--version")
+	cmd = exec.Command(exe, "--version")
 	cmd.Dir = home
 	b, err = cmd.Output()
 	if err != nil || strings.TrimSpace(string(b)) != prefix+latest {

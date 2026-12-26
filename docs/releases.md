@@ -4,6 +4,12 @@
 
 A [GitHub release](https://github.com/Denihan-Systems/dotfiles/releases) provides downloadable binaries and checksums. Your operator can choose which version to offer through the storage server by deploying a signed bundle. Publishing a tag or rebuilding the server leaves that choice unchanged.
 
+## Upgrading to 3.0.0
+
+Version 3.0.0 adds [workstation profiles](workstations.md), a searchable catalog with private recipes, and checks that verify replacement tools before retiring Homebrew packages. Existing sync configurations and encrypted histories remain compatible. The storage server needs no schema migration.
+
+Upgrade each device before binding it. Preview incoming files with `dotfiles sync --manual-packages -n`. Review any conflicts, then use `dotfiles sync --manual-packages` to receive the shared declaration. Preview with `dotfiles plan --host NAME`. Select the matching local host with `dotfiles host NAME` only after reviewing its software. An existing binding carries over. Once bound, use `dotfiles sync` for files and `dotfiles plan` and `dotfiles apply` for local software and settings.
+
 ## Update the CLI
 
 The updater can only replace the running regular executable at `~/.local/bin/dotfiles`. If the server has no bundle, you have no trusted verification key, or you installed elsewhere, follow the [manual installation steps](getting-started.md#install-the-cli) or use your original installer. Preserve the private config and sync state.

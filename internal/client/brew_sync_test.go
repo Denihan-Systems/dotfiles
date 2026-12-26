@@ -86,6 +86,8 @@ func TestBrewToMiseSharedRules(t *testing.T) {
 	b.Config, err = loadConfig(b.Path)
 	must(t, err)
 	b.Manual = false
+	fails(t, b.run(), "mise tools --apply")
+	verifyFakeMise(t, b)
 	must(t, b.run())
 	must(t, b.run())
 	expect(t, b, "formula", "tree-sitter-cli\n")
@@ -93,7 +95,7 @@ func TestBrewToMiseSharedRules(t *testing.T) {
 	if store.head() != head {
 		t.Fatal("receiver republished the migration")
 	}
-	fails(t, checkMiseHandoff("[tools]\n'nix:btop'='latest'", []string{"btop"}), "sync --manual-packages")
+
 }
 
 func TestBrewSync(t *testing.T) {
@@ -111,7 +113,7 @@ func TestBrewSync(t *testing.T) {
 	must(t, a.run())
 	must(t, b.run())
 	must(t, b.run())
-	expect(t, b, "calls", "install --cask app\nuninstall --formula tree-sitter-cli\ninstall --formula user/tap/demo\n")
+	expect(t, b, "calls", "install --cask app\ninstall --formula user/tap/demo\nuninstall --formula tree-sitter-cli\n")
 	expect(t, b, "formula", "user/tap/demo\n")
 	head, _, err := b.get(0)
 	must(t, err)

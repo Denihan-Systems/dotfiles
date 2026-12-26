@@ -17,11 +17,11 @@ import (
 type packagesSet map[string]bool
 type brewState struct{ Shared, Installed packagesSet }
 type brewPlan struct {
-	migrations []migration
-	before     packagesSet
-	next       *brewState
-	actions    []string
-	recheck    bool
+	migrations      []migration
+	before          packagesSet
+	next            *brewState
+	actions, retire []string
+	recheck         bool
 }
 
 func decodeSoftware(text string) (packagesSet, error) {
@@ -134,7 +134,7 @@ func (e Engine) choosePackages(ids []string) (packagesSet, error) {
 func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 	var bp brewPlan
 	text, tracked := p.baseline[software]
-	if (!tracked && len(e.Standalone) == 0) || e.Manual || e.ManualPackages || e.Push || e.Pull || e.Daemon || e.Restore != "" {
+	if (!tracked && len(e.Standalone) == 0 && (e.catalog == nil || len(e.catalog.Standalone) == 0)) || e.Manual || e.ManualPackages || e.Push || e.Pull || e.Daemon || e.Restore != "" {
 		return bp, nil
 	}
 	var have packagesSet
@@ -166,7 +166,9 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 	for label, spec := range specs {
 		for _, id := range spec.Brew {
 			reserved[id] = true
-			if target[id] {
+			// A private recipe only authorizes a local migration. Keep the
+			// shared fallback for peers which cannot install this tool.
+			if target[id] && e.Standalone[label] != "" && bundled.byLabel[label].Label != "" {
 				e.Say("  ↑ Stop sharing Homebrew %s · managed by standalone %s", id, label)
 				delete(target, id)
 				rewrite = true
@@ -239,63 +241,56 @@ func (e Engine) planBrew(p *plan, s *State) (brewPlan, error) {
 	}
 	bp.recheck = len(candidates) > 0
 	bp.next = &brewState{Shared: target, Installed: desired}
-	var removals []string
-	removeAt := -1
-	for _, id := range changes(have, desired) {
-		kind, name, _ := strings.Cut(id, " ")
-		if (kind != "formula" && kind != "cask") || !packageName(name) {
-			return bp, errors.New("invalid Homebrew baseline entry")
-		}
-		op := "uninstall"
-		if desired[id] {
-			op = "install"
-		}
-		if !reserved[id] {
-			e.Say("  ↓ Homebrew will %s %s", op, id)
-		}
-		// Homebrew checks dependents against the whole uninstall request.
-		// Removing zig on its own, for example, fails while zls is installed.
-		if kind == "formula" && !desired[id] {
-			if removeAt < 0 {
-				removeAt = len(bp.actions)
-			}
-			removals = append(removals, name)
-			continue
-		}
-		bp.actions = append(bp.actions, op+" --"+id)
+	if err := bp.orderActions(e.Say, reserved); err != nil {
+		return bp, err
 	}
-	if len(removals) > 0 {
-		if config, ok := p.write[".config/mise/config.toml"]; ok {
-			if err := checkMiseHandoff(config, removals); err != nil {
-				return bp, err
+	if len(bp.retire) > 0 {
+		for label, spec := range specs {
+			if spec.Path == "" && !spec.hasUpdate() {
+				return bp, fmt.Errorf("Homebrew kept: no local installer for %s. Review the removal or sync --manual-packages", label)
 			}
 		}
-		bp.actions = slices.Insert(bp.actions, removeAt, "uninstall --formula "+strings.Join(removals, " "))
+		if err := guardMise(e.Home, p.write, bp.retire); err != nil {
+			return bp, err
+		}
 	}
 	return bp, nil
 }
 
-func checkMiseHandoff(config string, removals []string) error {
-	var incoming struct{ Tools map[string]any }
-	if _, err := toml.Decode(config, &incoming); err != nil {
-		return fmt.Errorf("cannot check incoming mise config before Homebrew removals: %w", err)
-	}
-	tools := make(map[string]bool)
-	for tool := range incoming.Tools {
-		_, name, qualified := strings.Cut(tool, ":")
-		if !qualified {
-			name = tool
+// Additions and removals are separate phases. Even a successful brew install
+// must show up in the inventory before it can authorize a removal.
+func (bp *brewPlan) orderActions(say func(string, ...any), reserved packagesSet) error {
+	var formulae []string
+	want := bp.next.Installed
+	for _, id := range changes(bp.before, want) {
+		kind, name, _ := strings.Cut(id, " ")
+		if (kind != "formula" && kind != "cask") || !packageName(name) {
+			return errors.New("invalid Homebrew baseline entry")
 		}
-		tools[name] = true
-	}
-	for _, name := range removals {
-		name = name[strings.LastIndex(name, "/")+1:]
-		if tools[name] {
-			return fmt.Errorf("%s is moving from Homebrew to mise. Run dotfiles sync --manual-packages first, then dotfiles mise tools --apply and verify the replacement before retrying sync", name)
+		if want[id] {
+			say("  ↓ Homebrew will install %s", id)
+			bp.actions = append(bp.actions, "install --"+id)
+		} else {
+			bp.retire = append(bp.retire, id)
 		}
+	}
+	for _, id := range bp.retire {
+		if !reserved[id] {
+			say("  ↓ Homebrew will uninstall %s", id)
+		}
+		if name, ok := strings.CutPrefix(id, "formula "); ok {
+			// Check dependents against the entire removal request.
+			formulae = append(formulae, name)
+		} else {
+			bp.actions = append(bp.actions, "uninstall --"+id)
+		}
+	}
+	if len(formulae) > 0 {
+		bp.actions = append(bp.actions, "uninstall --formula "+strings.Join(formulae, " "))
 	}
 	return nil
 }
+
 func (bp brewPlan) check(home string) error {
 	if bp.before == nil || (!bp.recheck && len(bp.actions)+len(bp.migrations) == 0) {
 		return nil
@@ -324,7 +319,27 @@ func (e Engine) applyBrew(bp brewPlan) error {
 			return e.removeMigrated(bp.migrations)
 		}
 	}
+	expected := maps.Clone(bp.before)
+	checked := false
 	for _, action := range bp.actions {
+		if id, ok := strings.CutPrefix(action, "install --"); ok {
+			expected[id] = true
+		} else if !checked {
+			if err := e.checkConfig(); err != nil {
+				return err
+			}
+			actual, err := inventory(e.Home)
+			if err != nil {
+				return err
+			}
+			if !maps.Equal(actual, expected) {
+				return errors.New("Homebrew inventory differs before removal. Old packages kept")
+			}
+			if err := guardMise(e.Home, nil, bp.retire); err != nil {
+				return err
+			}
+			checked = true
+		}
 		if err := runBrew(e.Home, action); err != nil {
 			return err
 		}

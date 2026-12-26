@@ -40,11 +40,16 @@ Ask your server operator for the HTTPS address or [deploy your own server](docs/
 
 Back up your private config securely. It contains the key needed to decrypt your history. The server cannot recover it for you.
 
+## Rebuild a workstation
+
+[Define a workstation](docs/workstations.md) with shared defaults and a profile for each machine. Preview locally with `dotfiles plan --host NAME`. Bind the machine with `dotfiles host NAME` before using `dotfiles apply`. A bound host syncs files separately from software changes. Workstation management can also run offline from the sync service.
+
 ## Manage software
 
 You can preview software updates on one device without setting up sync. These commands show what your installed version of Dotfiles supports.
 
 ```sh
+dotfiles catalog               # Search bundled and private recipes
 dotfiles update -n             # Preview updates for installed software
 dotfiles standalone --catalog  # List tools Dotfiles can install directly
 ```

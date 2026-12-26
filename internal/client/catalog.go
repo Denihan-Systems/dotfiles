@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -360,17 +359,22 @@ func (catalog softwareCatalog) loadUpdaters(home, path string) ([]maintenance.Up
 			list = append(list, u)
 		}
 	}
-	if path == "" {
-		path = filepath.Join(home, ".config/dotfiles/config.toml")
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
-			return list, nil
-		}
-	}
-	c, err := loadConfig(path)
+	c, _, err := softwareConfig(home, path)
 	if err != nil {
 		return nil, err
 	}
 	for _, label := range slices.Sorted(maps.Keys(c.Standalone)) {
+		if p, ok := catalog.byLabel[label]; ok {
+			path := filepath.Join(home, p.Path)
+			if !p.hasUpdate() {
+				list = append(list, maintenance.Updater{Command: p.Command, Path: path})
+			}
+			for i := range list {
+				if list[i].Command == p.Command {
+					list[i].Path = path
+				}
+			}
+		}
 		if x, ok := c.Installers[label]; ok && x.hasUpdate() {
 			u := x.updater(home)
 			// A managed installer must update exactly the managed executable,
@@ -388,7 +392,7 @@ func (c Config) providers() (map[string]provider, error) {
 	result := map[string]provider{}
 	owners := map[string]string{}
 	for label, tool := range c.Standalone {
-		if !safeCommand(tool) {
+		if !safeCommand(label) || !safeCommand(tool) {
 			return nil, fmt.Errorf("invalid command for %s", label)
 		}
 		spec, known := bundled.byLabel[label]
@@ -422,9 +426,16 @@ func (c Config) providers() (map[string]provider, error) {
 }
 
 func (p provider) claim(label string, owners map[string]string) error {
-	for _, id := range append(slices.Clone(p.Brew), "command "+p.Command) {
+	for _, cmd := range append(slices.Clone(p.Shims), p.Command) {
+		key := "command " + cmd
+		if owner := owners[key]; owner != "" {
+			return fmt.Errorf("invalid or duplicate provider claim %q (%s, %s)", key, owner, label)
+		}
+		owners[key] = label
+	}
+	for _, id := range p.Brew {
 		kind, name, _ := strings.Cut(id, " ")
-		if (kind != "formula" && kind != "cask" && id != "command "+p.Command) || !packageName(name) || owners[id] != "" {
+		if (kind != "formula" && kind != "cask") || !packageName(name) || owners[id] != "" {
 			return fmt.Errorf("invalid or duplicate provider claim %q", id)
 		}
 		owners[id] = label

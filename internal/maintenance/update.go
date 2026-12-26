@@ -35,7 +35,7 @@ type Step struct {
 	Release                     bool
 	updateCommand, checkCommand []string
 	Commands, Checks            []string
-	selfUpdater                 bool
+	selfUpdater, managed        bool
 }
 
 func (s Step) label() string {
@@ -60,7 +60,21 @@ func (defaults Plan) ReservedStep(name string) bool {
 
 func (defaults Plan) updateSteps(updaters []Updater) []Step {
 	list := slices.Clone(defaults.Before)
+	after := slices.Clone(defaults.After)
 	for _, u := range updaters {
+		if u.Path != "" {
+			for _, group := range [][]Step{list, after} {
+				for i := range group {
+					if group[i].Tool == u.Command {
+						group[i].Tool = u.Path
+						group[i].managed = true
+					}
+				}
+			}
+		}
+		if len(u.Update)+len(u.UpdateCommand) == 0 {
+			continue
+		}
 		s := Step{
 			Name: u.Command, Tool: u.Command, selfUpdater: true,
 			Commands: u.Update, Checks: u.Check,
@@ -80,7 +94,7 @@ func (defaults Plan) updateSteps(updaters []Updater) []Step {
 			list = append(list, s)
 		}
 	}
-	return append(list, defaults.After...)
+	return append(list, after...)
 }
 
 // ReleaseUpdater handles tools distributed as verified installer downloads.
@@ -174,7 +188,7 @@ func (defaults Plan) Run(home, command string, args []string, release ReleaseUpd
 			continue
 		}
 		path, err := exec.LookPath(s.Tool)
-		if err == nil && s.selfUpdater {
+		if err == nil && (s.selfUpdater || s.managed) {
 			if err = s.checkSelfUpdater(home, path); err != nil {
 				if len(selected) > 0 {
 					return err
@@ -417,7 +431,7 @@ func (s Step) vendor(home, args string, check, verbose bool) error {
 	if s.Name == "tools" {
 		cmd.Env = append(cmd.Env, "MISE_AUTO_INSTALL=false", "MISE_YES=false")
 	}
-	if s.selfUpdater {
+	if s.selfUpdater || s.managed {
 		if err := s.checkSelfUpdater(home, cmd.Path); err != nil {
 			return err
 		}

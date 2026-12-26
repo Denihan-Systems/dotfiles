@@ -24,6 +24,10 @@ type migration struct {
 	remove         []string
 }
 
+func (e Engine) pendingInstall(m migration) string {
+	return filepath.Join(e.Home, ".local/state/dotfiles-v2", "install-"+digest([]byte(m.path))+".pending")
+}
+
 func (m migration) needed() bool {
 	return m.install || m.untap || len(m.remove) > 0 || len(m.shims) > 0
 }
@@ -86,7 +90,11 @@ func (e Engine) migrations(have packagesSet, verbose, focused bool) ([]migration
 		}
 		// A failed helper can leave an executable at the destination. Recheck
 		// it on standalone --apply, without running it during planning or sync.
-		verifyHelper := focused && len(spec.Install) > 0 && !m.install
+		_, pendingErr := os.Lstat(e.pendingInstall(m))
+		if pendingErr != nil && !os.IsNotExist(pendingErr) {
+			return nil, pendingErr
+		}
+		verifyHelper := !m.install && (pendingErr == nil || focused && len(spec.Install) > 0)
 		if m.install {
 			e.Say("  ↓ Install standalone %s → ~/%s", label, spec.Path)
 			if len(spec.Install) > 0 {
@@ -278,6 +286,15 @@ func (e Engine) replaceLink(m migration) error {
 func (e Engine) prepareStandalone(ms []migration) error {
 	// Verify every replacement before uninstalling even one old package.
 	for _, m := range ms {
+		pending := e.pendingInstall(m)
+		if m.install {
+			if err := os.MkdirAll(filepath.Dir(pending), 0700); err != nil {
+				return err
+			}
+			if err := atomicFile(pending, []byte("pending\n"), true); err != nil {
+				return err
+			}
+		}
 		if m.legacyLink != "" {
 			if err := e.replaceLink(m); err != nil {
 				return fmt.Errorf("Homebrew kept: %w", err)
@@ -302,6 +319,9 @@ func (e Engine) prepareStandalone(ms []migration) error {
 			if err := runVendor(e.Home, m.path, strings.Fields(action), nil, nil); err != nil {
 				return fmt.Errorf("%s setup incomplete. Homebrew kept: %w", m.label, err)
 			}
+		}
+		if err := os.Remove(pending); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 		e.Say("  ✓ Verified standalone %s", m.label)
 	}

@@ -38,6 +38,7 @@ jobs:
           go-version: '1.27.x'
           cache: false
       - run: ./scripts/build.sh
+      - run: DOTFILES_TEST_BUILD_DIR="$PWD/dist" go test -count=1 -run '^TestBuiltRelease$' ./internal/client
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # upload-artifact@v7
         with:
           name: dotfiles

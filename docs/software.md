@@ -2,6 +2,8 @@
 
 # Software
 
+For declarative software management, see [Workstations](workstations.md). The sync and package commands below describe machines without a local host binding.
+
 Software management is optional. Start with a preview to see what Dotfiles would do on this device.
 
 | I want to… | Start here |
@@ -145,7 +147,7 @@ A label with no bundled or [private recipe](#custom-installers) only checks whet
 2. Run `dotfiles standalone --apply` to review and approve the local changes. Dotfiles verifies the replacement by its full path before removing matching packages.
 3. Open a new login shell. For this example, run `command -v pass-cli` and check that it points to `~/.local/bin/pass-cli`. If another copy takes priority, put the destination directory earlier on `PATH`.
 
-A full `dotfiles sync` can also perform the migration and remove matching entries from the shared Homebrew manifest. Use [file-only sync](#sync-files-only) to defer those actions. Vite+ migration also refreshes executable links, installs Node LTS and Bun, and can remove the old Homebrew tap.
+A full `dotfiles sync` can also perform the migration. Bundled selections in the sync config can remove matching entries from the shared Homebrew manifest. Private recipes and catalog-only selections keep the shared fallback for other devices. Use [file-only sync](#sync-files-only) to defer those actions. Vite+ migration also refreshes executable links, installs Node LTS and Bun, and can remove the old Homebrew tap.
 
 ### Codex CLI
 
@@ -155,7 +157,7 @@ If you already installed the [Codex CLI](https://learn.chatgpt.com/docs/codex/cl
 
 ## Custom installers
 
-Use a private recipe for a tool you want to manage yourself. You can do this without rebuilding Dotfiles. To add a tool for everyone who installs the CLI, follow [Add default software support](development.md#add-default-software-support).
+You can keep [private recipes in a separate catalog](workstations.md#add-a-trusted-recipe-locally) without sync credentials. Use a private recipe for a tool you want to manage yourself. You can do this without rebuilding Dotfiles. To add a tool for everyone who installs the CLI, follow [Add default software support](development.md#add-default-software-support).
 
 Choose **one** example below. Both use the label `example` and the executable `demo`. Replace them with your own unused names. The label in `[installers.example]` must match the key in `[standalone]`, and both commands must match. Merge entries into existing TOML tables to avoid duplicate headers.
 

@@ -41,7 +41,7 @@ func (e Engine) packages(args []string) error {
 		}
 		return false
 	}
-	if len(e.Standalone) > 0 {
+	if len(specs) > 0 {
 		if err := e.standalone(false); err != nil {
 			return err
 		}

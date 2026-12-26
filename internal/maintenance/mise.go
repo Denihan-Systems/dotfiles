@@ -21,7 +21,7 @@ All actions except capture preview by default. Use --apply to make changes.
 Runs mise from HOME, independently of file sync. Review the mise config first.
 `
 
-func miseCommand(home, args string) *exec.Cmd {
+func MiseCommand(home, args string) *exec.Cmd {
 	cmd := vendorCommand(home, "mise", "--no-hooks --no-env "+args)
 	cmd.Env = append(cmd.Env, "MISE_AUTO_INSTALL=false", "MISE_YES=false")
 	cmd.Stderr = os.Stderr
@@ -29,7 +29,7 @@ func miseCommand(home, args string) *exec.Cmd {
 }
 
 // Mise runs one local operation. Never bootstrap a whole project on sync.
-func Mise(home string, args []string) error {
+func Mise(home string, args []string, afterTools func() error) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Print(miseHelp)
 		return nil
@@ -71,11 +71,17 @@ func Mise(home string, args []string) error {
 			return fmt.Errorf("%w. Check the shared mise.lock and its dependency files with mise lock --global --sidecars", err)
 		}
 	}
-	return runMise(home, action)
+	if err := runMise(home, action); err != nil {
+		return err
+	}
+	if args[0] == "tools" && len(args) == 2 {
+		return afterTools()
+	}
+	return nil
 }
 
 func runMise(home, action string) error {
-	cmd := miseCommand(home, action)
+	cmd := MiseCommand(home, action)
 	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("mise %s: %w", action, err)

@@ -39,6 +39,7 @@ type Engine struct {
 	Say      func(string, ...any)
 	Confirm  func() bool
 	original *Config
+	catalog  *localCatalog
 }
 
 func (e Engine) statePath() string {
@@ -80,6 +81,13 @@ func (e Engine) run() error {
 			return err
 		}
 		defer lock.Close()
+	}
+	host, err := boundHost(e.Home)
+	if err != nil {
+		return err
+	}
+	if host != "" {
+		e.Manual = true
 	}
 	root, err := os.OpenRoot(e.Home)
 	if err != nil {
@@ -306,6 +314,15 @@ func (e Engine) verifyHistory(r Revision, hash string, s State) error {
 	return nil
 }
 func (e Engine) checkConfig() error {
+	if e.catalog != nil {
+		now, err := readCatalog(e.Home)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(now, *e.catalog) {
+			return errors.New("private catalog changed. Retry")
+		}
+	}
 	if e.Path == "" {
 		return nil
 	}
